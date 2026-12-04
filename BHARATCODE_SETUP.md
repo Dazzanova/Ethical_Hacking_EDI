@@ -52,7 +52,7 @@ agent:
 ### `backend/.env.local` (API Key)
 
 ```bash
-export BHARATCODE_API_KEY=REDACTED_ROTATE_ME
+export BHARATCODE_API_KEY=bc_live_REDACTED_ROTATE_ME
 ```
 
 This is automatically sourced by the startup script.

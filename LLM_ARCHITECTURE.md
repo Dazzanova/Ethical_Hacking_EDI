@@ -42,7 +42,7 @@ agent:
 
 ```bash
 # backend/.env
-BHARATCODE_API_KEY=REDACTED_ROTATE_ME
+BHARATCODE_API_KEY=bc_live_REDACTED_ROTATE_ME
 ```
 
 ### How It Works
@@ -114,7 +114,7 @@ cat backend/.env | grep BHARATCODE
 # BHARATCODE_API_KEY=bc_live_...
 
 # If blank, update it:
-echo 'BHARATCODE_API_KEY=REDACTED_ROTATE_ME' >> backend/.env
+echo 'BHARATCODE_API_KEY=bc_live_REDACTED_ROTATE_ME' >> backend/.env
 ```
 
 ---
