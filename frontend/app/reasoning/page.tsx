@@ -94,7 +94,6 @@ export default function AgentReasoningPage() {
 
   useEffect(() => {
     if (!selectedAlertId) return;
-    setLoading(true);
     Promise.all([
       fetchAlertDetail(selectedAlertId),
       fetchEvidence(selectedAlertId)

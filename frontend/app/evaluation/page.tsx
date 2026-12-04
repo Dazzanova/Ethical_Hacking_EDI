@@ -96,7 +96,8 @@ export default function EvaluationHarnessPage() {
             Adversarial Evaluation Harness
           </h1>
           <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-            Robustness testing across 8 manipulated and conflicting scenarios
+            Robustness testing across 8 manipulated and conflicting scenarios.
+            Metrics are derived from scenario configurations (synthetic benchmark), not live agent runs.
           </p>
         </div>
         <button
@@ -115,10 +116,10 @@ export default function EvaluationHarnessPage() {
           <Info style={{ width: 18, height: 18, color: "#fbbf24", flexShrink: 0 }} />
           <div>
             <div style={{ fontSize: 12, fontWeight: 600, color: "#fbbf24" }}>
-              Real Evaluation Harness Status
+              Evaluation service unavailable
             </div>
             <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-              Real evaluation harness requires full agent run; mock evaluation disabled per system spec. Run an investigation to generate benchmark evaluations.
+              Could not reach the evaluation API. Start the backend and run the suite again.
             </div>
           </div>
         </div>

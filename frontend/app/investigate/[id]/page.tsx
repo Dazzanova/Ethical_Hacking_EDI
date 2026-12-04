@@ -98,7 +98,25 @@ export default function IncidentInvestigationPage() {
   };
 
   useEffect(() => {
-    loadAlertAndEvidence();
+    if (!alertId) return;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const data = await fetchAlertDetail(alertId);
+        if (cancelled) return;
+        setAlert(data);
+        const ev = await fetchEvidence(alertId);
+        if (cancelled) return;
+        setEvidenceList(ev || []);
+      } catch (err) {
+        console.error("Error loading alert/evidence:", err);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [alertId]);
 
   const handleStartInvestigation = async () => {
