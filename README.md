@@ -46,8 +46,6 @@ It enforces an **evidence-gated reasoning architecture**: instead of taking imme
 - `/audit`: Cryptographic SHA-256 Audit Trail with live integrity verifier.
 - `/evaluation`: Evaluation Harness running 8 benchmark scenarios and Baseline comparison.
 - `/scenarios`: Adversarial Scenario Generator.
-- `/schema`: Relational Database Schema visualizer.
-- `/workflow`: End-to-End System Workflow Map.
 - `/reports`: Formatted CSV Report Exporters for Incidents, Audits, Evaluations, and Scenarios.
 
 ---
@@ -55,7 +53,7 @@ It enforces an **evidence-gated reasoning architecture**: instead of taking imme
 ## Quick Start (Local Setup)
 
 ### Prerequisites
-- **Python 3.10+**
+- **Python 3.12**
 - **Node.js 18+** & npm
 
 ### 1. Start Backend Server (FastAPI)
@@ -102,7 +100,7 @@ agent:
   max_iterations: 15
   anthropic:
     model: claude-3-5-sonnet-20240620
-  bharatcode:
+  openai_compat:
     model: bharatcode:qwen36-35b-q6-256k-vision
     base_url: https://bharatcode.ai/api/model/v1
 ```
@@ -114,7 +112,11 @@ Copy `backend/.env.example` to `backend/.env` and set the required API key for y
 | Variable | Required When | Description |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | `provider: anthropic` | Anthropic API key for Claude models |
-| `BHARATCODE_API_KEY` | `provider: bharatcode` | BharatCode API key for Qwen models |
+| `OPENAI_COMPAT_API_KEY` | `provider: openai_compat` | API key for any OpenAI-compatible provider (BharatCode, Groq, Together, OpenAI, local servers) |
+| `DATABASE_URL` | optional | Overrides `database.url` from `config.yaml` |
+| `CAIRA_API_KEY` | optional | When set, mutating API requests require `X-API-Key` |
+| `CAIRA_ALLOWED_ORIGINS` | optional | Comma-separated CORS allowlist (default `http://localhost:3000`) |
+| `CAIRA_SEED_DEMO_DATA` | optional | Seed demo data on startup (`true` by default); evaluations are never run automatically |
 
 The app will **fail fast** at startup if the required API key for the configured provider is missing — no silent fallbacks.
 
