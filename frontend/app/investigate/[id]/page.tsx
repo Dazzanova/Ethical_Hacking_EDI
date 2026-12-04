@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { Play, Lock, AlertTriangle, CheckCircle2 } from "lucide-react";
-import { fetchAlertDetail, fetchEvidence, runInvestigation, simulateContainment, escalateIncident } from "@/lib/api";
+import { fetchAlertDetail, fetchEvidence, fetchIncidentAudit, runInvestigation, simulateContainment, escalateIncident } from "@/lib/api";
 import TrustBadge from "@/components/TrustBadge";
 import ConfidenceGauge from "@/components/ConfidenceGauge";
 import EvidenceGraph from "@/components/EvidenceGraph";
@@ -79,6 +79,7 @@ export default function IncidentInvestigationPage() {
 
   const [alert, setAlert] = useState<any>(null);
   const [evidenceList, setEvidenceList] = useState<any[]>([]);
+  const [auditEvents, setAuditEvents] = useState<any[]>([]);
   const [investigationData, setInvestigationData] = useState<any>(null);
   const [activeStepIndex, setActiveStepIndex] = useState(-1);
   const [isRunning, setIsRunning] = useState(false);
@@ -92,6 +93,8 @@ export default function IncidentInvestigationPage() {
       setAlert(data);
       const ev = await fetchEvidence(alertId);
       setEvidenceList(ev || []);
+      const audit = await fetchIncidentAudit(alertId);
+      setAuditEvents(audit || []);
     } catch (err) {
       console.error("Error loading alert/evidence:", err);
     }
@@ -109,6 +112,9 @@ export default function IncidentInvestigationPage() {
         const ev = await fetchEvidence(alertId);
         if (cancelled) return;
         setEvidenceList(ev || []);
+        const audit = await fetchIncidentAudit(alertId);
+        if (cancelled) return;
+        setAuditEvents(audit || []);
       } catch (err) {
         console.error("Error loading alert/evidence:", err);
       }
@@ -314,6 +320,46 @@ export default function IncidentInvestigationPage() {
           })}
         </div>
       </div>
+
+      {/* ── Persisted audit events ── */}
+      {auditEvents.length > 0 && (
+        <>
+          <Divider label={`Persisted Audit Events (${auditEvents.length})`} />
+          <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, overflow: "hidden" }}>
+            {auditEvents.map((ev: any, idx: number) => {
+              let payload: Record<string, unknown> = {};
+              try {
+                payload = JSON.parse(ev.event_content || "{}");
+              } catch {
+                payload = {};
+              }
+              return (
+                <div
+                  key={ev.id || `${ev.audit_id}-${idx}`}
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "34px 150px 80px 1fr",
+                    gap: 10,
+                    alignItems: "center",
+                    padding: "7px 12px",
+                    borderBottom: idx === auditEvents.length - 1 ? "none" : "1px solid var(--border-subtle)",
+                    fontSize: 11,
+                  }}
+                >
+                  <span style={{ fontFamily: "monospace", color: "var(--text-muted)" }}>
+                    {String(ev.step_order || idx + 1).padStart(2, "0")}
+                  </span>
+                  <span style={{ fontFamily: "monospace", fontWeight: 600, color: "var(--accent-blue)" }}>
+                    {ev.event_type}
+                  </span>
+                  <span style={{ color: "var(--text-muted)" }}>{String(payload.actor || "system")}</span>
+                  <span style={{ color: "var(--text-secondary)" }}>{ev.reasoning_step}</span>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
 
       {/* ── Evidence tools ── */}
       <Divider label="Investigative Tools & Real Evidence" />
