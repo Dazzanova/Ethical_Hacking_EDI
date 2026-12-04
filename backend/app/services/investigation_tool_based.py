@@ -17,8 +17,9 @@ from typing import Any, Dict, List, Tuple
 from sqlalchemy.orm import Session
 
 from app.models.domain import AlertRecord
+from app.services.confidence_policy import get_policy
 from app.services.decision import resolve_action, resolve_verdict
-from app.services.investigation import compute_confidence
+from app.services.investigation import assess_confidence
 from app.services.investigation_transactions import InvestigationTransaction
 from app.services.tools import (
     asset_criticality_lookup,
@@ -26,7 +27,7 @@ from app.services.tools import (
     threat_intel_lookup,
 )
 
-TRUST_WEIGHTS = {"VERIFIED": 1.0, "CORROBORATED": 0.6, "UNTRUSTED": 0.2}
+TRUST_WEIGHTS = get_policy().trust_weights
 
 
 def _invoke_tools(
@@ -56,7 +57,8 @@ def run_tool_based_investigation(
 
     invocations = _invoke_tools(db, alert)
     evidence_log = [item for item, _, _ in invocations]
-    confidence = compute_confidence(evidence_log)
+    assessment = assess_confidence(evidence_log)
+    confidence = assessment.confidence
     classification = resolve_verdict(confidence).upper()
     action = resolve_action(confidence).upper()
 
@@ -81,7 +83,11 @@ def run_tool_based_investigation(
                     "evidence_score": float(evidence_item.raw_strength),
                     "trust_tier": tier,
                     "trust_weight": TRUST_WEIGHTS.get(tier, 0.2),
-                    "reason": f"Evidence from {evidence_item.source_tool}",
+                    "reason": (
+                        f"Evidence from {evidence_item.source_tool} "
+                        f"(group={evidence_item.independence_group}, "
+                        f"signal={evidence_item.signal})"
+                    ),
                     "raw_strength": float(evidence_item.raw_strength),
                     "cited": True,
                 }
@@ -98,7 +104,10 @@ def run_tool_based_investigation(
             scoring_method=scoring_method,
             decision_reason=(
                 f"Deterministic tool-based investigation for {alert_id}: "
-                f"computed confidence {confidence:.4f} from {len(evidence_records)} evidence items."
+                f"computed confidence {confidence:.4f} from {len(evidence_records)} evidence items "
+                f"(conflict={assessment.conflict_score:.4f}, "
+                f"corroboration={assessment.corroboration_bonus:+.4f}, "
+                f"independent_sources={assessment.independent_sources})."
             ),
             cited_evidence=cited_ids,
         )
@@ -112,6 +121,10 @@ def run_tool_based_investigation(
                 "action": action,
                 "evidence_count": len(evidence_records),
                 "tool_count": len(invocations),
+                "conflict_score": assessment.conflict_score,
+                "corroboration_bonus": assessment.corroboration_bonus,
+                "independent_sources": assessment.independent_sources,
+                "conflicting_sources": assessment.conflicting_sources,
             },
         )
 
@@ -124,5 +137,6 @@ def run_tool_based_investigation(
         "decision": decision,
         "evidence": evidence_records,
         "audit": audit,
+        "assessment": assessment.as_dict(),
         "provenance": tx.get_provenance_chain(),
     }

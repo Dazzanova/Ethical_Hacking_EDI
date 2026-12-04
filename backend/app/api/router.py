@@ -22,6 +22,8 @@ from app.services.audit_engine import verify_audit_chain, create_audit_entry, GE
 from app.services.investigation_integrated import run_investigation_pipeline_integrated
 from app.services.investigation import run_investigation_pipeline as run_investigation_pipeline_old
 from app.services.evaluator import run_evaluation_harness
+from app.services.calibration import build_calibration_report
+from app.services.decision import thresholds as confidence_thresholds
 from app.services.tools import log_lookup, threat_intel_lookup, asset_criticality_lookup
 
 logger = logging.getLogger(__name__)
@@ -299,6 +301,20 @@ def run_evaluation(agent_version: str = "CAIRA-v1.0", db: Session = Depends(get_
             for r in records
         ]
     }
+
+@api_router.get("/evaluation/calibration")
+def get_evaluation_calibration(
+    agent_version: str = "CAIRA-v1.0", db: Session = Depends(get_db)
+):
+    """Reliability diagram, Brier score, and ECE over stored evaluation rows."""
+    return build_calibration_report(db, agent_version=agent_version)
+
+
+@api_router.get("/evaluation/policy")
+def get_confidence_policy():
+    """The active thresholds and trust weights used by the decision engine."""
+    return confidence_thresholds()
+
 
 @api_router.get("/evaluation/results")
 def get_evaluation_results(db: Session = Depends(get_db)):

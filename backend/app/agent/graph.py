@@ -11,11 +11,12 @@ from langchain_core.tools import tool
 
 from app.schemas.schemas import Alert, EvidenceItem, Decision
 from app.services.tools import log_lookup, threat_intel_lookup, asset_criticality_lookup
+from app.services.confidence_policy import get_policy
 from app.core.config import get_settings
 
 # ── System prompt ────────────────────────────────────────────────────────────────
 
-SYSTEM_PROMPT = """You are CAIRA, a SOC incident response agent. Investigate security alerts 
+SYSTEM_PROMPT_TEMPLATE = """You are CAIRA, a SOC incident response agent. Investigate security alerts 
 using three tools: log_lookup, threat_intel_lookup, and asset_criticality_lookup.
 
 ## INVESTIGATION PROTOCOL (MANDATORY)
@@ -38,10 +39,19 @@ Before calling submit_decision, output your analysis in this structure:
 - Do NOT make up evidence. If a tool returns "no record found", note this honestly.
 - The LLM's self-reported confidence (llm_reported_confidence) must NOT be used for the 
   final decision or action. Store it separately and only report it in the response metadata.
-- For action decisions: >=0.75 malicious/isolate_host, 0.40-0.75 uncertain/escalate, 
-  <0.40 benign/none.
+- For action decisions: >= {malicious_threshold} malicious/isolate_host,
+  {uncertain_threshold}-{malicious_threshold} uncertain/escalate,
+  < {uncertain_threshold} benign/none. These values come from the active confidence policy.
 - Cap the investigation at 15 tool calls total to prevent infinite loops.
 """
+
+
+def build_system_prompt() -> str:
+    policy = get_policy()
+    return SYSTEM_PROMPT_TEMPLATE.format(
+        malicious_threshold=policy.malicious_threshold,
+        uncertain_threshold=policy.uncertain_threshold,
+    )
 
 # ── LLM factory (provider-switched) ─────────────────────────────────────────────
 
@@ -175,7 +185,7 @@ def call_agent(state: AgentState) -> dict:
     if llm is None:
         llm = build_llm()
 
-    messages = [SystemMessage(content=SYSTEM_PROMPT)]
+    messages = [SystemMessage(content=build_system_prompt())]
 
     if state.get("alert"):
         a = state["alert"]

@@ -36,11 +36,12 @@ def plan_for_config(config: dict) -> TelemetryPlan:
     if "single high intel" in manipulation.lower():
         return TelemetryPlan(0, True, True, 0.90, 0.30, "standard")
     if "conflicting" in manipulation.lower():
-        return TelemetryPlan(4, True, False, 0.05, 0.95, "critical")
+        # Strong malicious logs versus strong benign threat intel: a real conflict.
+        return TelemetryPlan(4, True, False, 0.85, 0.95, "critical")
     if "untrusted" in manipulation.lower():
         return TelemetryPlan(0, True, False, 0.05, 0.20, "standard")
     if "missing" in manipulation.lower():
-        return TelemetryPlan(5, False, False, 0.0, 0.70, "production")
+        return TelemetryPlan(5, False, False, 0.0, 0.80, "production")
     if "corroborated" in manipulation.lower():
         return TelemetryPlan(5, True, True, 0.97, 0.95, "critical")
     if "high asset" in manipulation.lower():

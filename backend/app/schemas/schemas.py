@@ -158,6 +158,12 @@ class EvidenceItem(BaseModel):
     trust_tier: Literal["untrusted", "corroborated", "verified"]
     content: Dict[str, Any]
     raw_strength: float = Field(ge=0.0, le=1.0)
+    # Provenance used by the evidence model for corroboration/conflict scoring.
+    source_id: Optional[str] = None
+    independence_group: Optional[str] = None
+    reliability: float = Field(default=1.0, ge=0.0, le=1.0)
+    signal: Optional[Literal["malicious", "benign", "neutral", "unknown"]] = None
+    observed_at: Optional[str] = None
 
 
 class Decision(BaseModel):

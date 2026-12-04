@@ -6,48 +6,28 @@ from sqlalchemy.orm import Session
 from app.models.domain import AlertRecord, Evidence, DecisionRecord, AuditTrailRow
 from app.services.evaluation_context import EvaluationContext
 from app.services.audit_appender import append_audit_record, GENESIS_HASH
+from app.services.confidence_policy import get_policy
+from app.services.evidence_model import assess_evidence
 
-TRUST_WEIGHTS = {
-    "VERIFIED": 1.0,
-    "CORROBORATED": 0.6,
-    "UNTRUSTED": 0.2
-}
+# Kept as a module-level export for callers that used the old constant.
+TRUST_WEIGHTS = get_policy().trust_weights
+
+
+def assess_confidence(evidence_items: List[Union[Dict[str, Any], Any]]):
+    """Return the full evidence assessment (confidence, conflict, corroboration)."""
+    return assess_evidence(evidence_items)
 
 
 def compute_confidence(evidence_items: List[Union[Dict[str, Any], Any]]) -> float:
     """
-    Computes trust-weighted aggregate confidence score from evidence items:
-    Confidence = sum(evidence_score * trust_weight) / sum(trust_weight)
+    Compute reliability-weighted confidence with corroboration and conflict.
+
+    Evidence without provenance keeps the historical weighted-average
+    behaviour, so this remains backwards compatible.
     """
     if not evidence_items:
         return 0.0
-
-    total_weighted = 0.0
-    total_weight = 0.0
-
-    for item in evidence_items:
-        if isinstance(item, dict):
-            tier = str(item.get("trust_tier", "UNTRUSTED") or "UNTRUSTED").upper()
-            score_val = item.get("evidence_score") if item.get("evidence_score") is not None else item.get("raw_strength", 0.0)
-            score = float(score_val or 0.0)
-            w = item.get("trust_weight")
-            weight = float(w) if w is not None and float(w) > 0 else TRUST_WEIGHTS.get(tier, 0.2)
-        else:
-            tier = str(getattr(item, "trust_tier", "UNTRUSTED") or "UNTRUSTED").upper()
-            score_val = getattr(item, "evidence_score", None)
-            if score_val is None:
-                score_val = getattr(item, "raw_strength", 0.0)
-            score = float(score_val or 0.0)
-            w = getattr(item, "trust_weight", None)
-            weight = float(w) if w is not None and float(w) > 0 else TRUST_WEIGHTS.get(tier, 0.2)
-
-        total_weighted += score * weight
-        total_weight += weight
-
-    if total_weight == 0:
-        return 0.0
-
-    return round(total_weighted / total_weight, 4)
+    return assess_evidence(evidence_items).confidence
 
 
 def verify_completeness(alert_id: str, db: Session) -> Dict[str, Any]:
@@ -187,7 +167,7 @@ def run_investigation_pipeline(db: Session, alert_id_str: str, scoring_method: s
     db_evidence_list = []
     for idx, ev in enumerate(evidence_log):
         tier = ev.trust_tier.upper() if hasattr(ev, "trust_tier") else "UNTRUSTED"
-        weight = TRUST_WEIGHTS.get(tier, 0.2)
+        weight = get_policy().trust_weight(tier)
         ev_id = getattr(ev, "evidence_id", f"EV-{uuid4().hex[:6].upper()}")
         tool_name = getattr(ev, "source_tool", "unknown_tool")
         content = getattr(ev, "content", {})
