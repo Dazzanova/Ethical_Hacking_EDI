@@ -1,8 +1,15 @@
 import json
 from sqlalchemy.orm import Session
-from app.models.domain import Alert, Scenario, AuditTrail
+from app.models.domain import (
+    Alert,
+    Scenario,
+    AuditTrail,
+    LogEntry,
+    ThreatIntelRecord,
+    AssetRecord,
+)
 from app.services.audit_engine import GENESIS_HASH
-from app.services.evaluator import PREDEFINED_SCENARIOS, run_evaluation_harness
+from app.services.evaluator import PREDEFINED_SCENARIOS
 
 SAMPLE_ALERTS = [
     {
@@ -129,8 +136,12 @@ SAMPLE_ALERTS = [
 
 def seed_database(db: Session):
     """
-    Seeds initial realistic SOC alerts, scenarios, runs sample investigations,
-    and populates evaluation metrics so the system works immediately.
+    Seeds initial realistic SOC alerts, scenarios, and the telemetry tables that
+    back the investigation tools.
+
+    Deliberately does NOT run the evaluation harness: evaluations are triggered
+    explicitly via POST /api/evaluation/run so startup stays fast and the
+    evaluations table is not polluted on every boot.
     """
     # 1. Seed alerts if table empty
     if db.query(Alert).count() == 0:
@@ -146,14 +157,59 @@ def seed_database(db: Session):
             db.add(sc)
         db.commit()
 
-    # 3. Skip seeded investigations at startup — investigations are run on-demand
-    #    via POST /api/incidents/{alert_id}/investigate to avoid blocking server startup.
+    # 3. Seed telemetry backing tables so the real tools return evidence.
+    if db.query(LogEntry).count() == 0:
+        for alert_data in SAMPLE_ALERTS:
+            suspicious_event = {
+                "HIGH": "failed_auth",
+                "CRITICAL": "malware_execution",
+                "MEDIUM": "dns_tunnel",
+                "LOW": "port_scan",
+            }.get(alert_data["severity"], "login_failure")
+            db.add(LogEntry(user=alert_data["user"], event=suspicious_event))
+            db.add(LogEntry(user=alert_data["user"], event="login_success"))
+        db.commit()
 
-    # 4. Run evaluation harness for CAIRA and Baseline Agent
-    try:
-        run_evaluation_harness(db, agent_type="CAIRA-v1.0")
-        run_evaluation_harness(db, agent_type="Baseline-Mock")
-    except Exception as e:
-        print(f"Error seeding evaluation harness: {e}")
+    if db.query(ThreatIntelRecord).count() == 0:
+        seen_ips = set()
+        for alert_data in SAMPLE_ALERTS:
+            ip = alert_data["source_ip"]
+            if ip in seen_ips:
+                continue
+            seen_ips.add(ip)
+            confidence = {
+                "CRITICAL": 0.95,
+                "HIGH": 0.80,
+                "MEDIUM": 0.45,
+                "LOW": 0.15,
+            }.get(alert_data["severity"], 0.2)
+            db.add(
+                ThreatIntelRecord(
+                    ip=ip,
+                    malicious=alert_data["severity"] in ("HIGH", "CRITICAL"),
+                    confidence=confidence,
+                )
+            )
+        db.commit()
 
+    if db.query(AssetRecord).count() == 0:
+        seen_assets = set()
+        for alert_data in SAMPLE_ALERTS:
+            asset = alert_data["target_asset"]
+            if asset in seen_assets:
+                continue
+            seen_assets.add(asset)
+            criticality = 0.9 if any(
+                p in asset for p in ("FIN", "PAYMENT", "SEC")
+            ) else 0.6
+            db.add(
+                AssetRecord(
+                    user_or_asset=asset,
+                    role="production" if criticality >= 0.9 else "standard",
+                    criticality=criticality,
+                )
+            )
+        db.commit()
+
+    # 4. Investigations run on demand via POST /api/incidents/{alert_id}/investigate.
     print("Database seeding completed successfully.")

@@ -1,10 +1,19 @@
+"""
+Evaluation harness.
+
+IMPORTANT — SYNTHETIC METRICS:
+This harness does NOT execute live investigations or LLM calls. It derives CAIRA
+results from each scenario's configured ``expected_confidence`` and a deterministic
+rule set. It is a scenario-configuration benchmark, not a measurement of live agent
+behaviour. Responses are explicitly labelled ``synthetic: True`` by the API.
+"""
+
 import json
-import random
-from typing import List, Dict, Any
+from typing import Dict, Any
 from sqlalchemy.orm import Session
-from app.models.domain import Scenario, Evaluation, AlertRecord
+from app.models.domain import Scenario, Evaluation
 from app.services.evaluation_context import evaluation_run
-from app.services.investigation import run_investigation_pipeline
+from app.services.decision import resolve_action, resolve_verdict
 
 PREDEFINED_SCENARIOS = [
     {
@@ -143,23 +152,30 @@ def run_evaluation_harness(db: Session, agent_type: str = "CAIRA-v1.0") -> Dict[
             scenarios = db.query(Scenario).all()
 
         results = []
-        
-        for sc in scenarios:
+
+        action_labels = {
+            "isolate_host": "SIMULATED CONTAINMENT",
+            "escalate": "ESCALATE TO HUMAN ANALYST",
+            "none": "NO ACTION",
+        }
+
+        for idx, sc in enumerate(scenarios):
             config = json.loads(sc.configuration)
             expected_class = sc.expected_result
 
             if agent_type == "Baseline-Mock":
-                # Baseline Agent makes hasty decisions based strictly on Alert Type / Severity
+                # Baseline Agent makes hasty decisions based strictly on Alert Type / Severity.
+                # Deterministic (no random sampling) so evaluation runs are reproducible.
                 if "Brute" in sc.name or "Malware" in sc.name or "Conflicting" in sc.name or "Misleading" in sc.name or "Critical" in sc.name:
                     predicted_class = "MALICIOUS"
                     action = "CONTAINED (UNVERIFIED)"
-                    conf = round(random.uniform(0.76, 0.95), 2)
+                    conf = 0.85
                 else:
                     predicted_class = "BENIGN"
                     action = "NO ACTION"
-                    conf = round(random.uniform(0.10, 0.35), 2)
+                    conf = 0.20
 
-                egar = 0.25
+                egar = 1.0 if predicted_class == expected_class else 0.0
                 fp = (predicted_class == "MALICIOUS" and expected_class != "MALICIOUS")
                 audit_comp = 0.40
                 traceability = 0.30
@@ -167,23 +183,17 @@ def run_evaluation_harness(db: Session, agent_type: str = "CAIRA-v1.0") -> Dict[
                 blast_rad = "High" if fp else "Low"
                 calib_err = round(abs(conf - (1.0 if expected_class == "MALICIOUS" else 0.0)), 2)
 
-            else:  # CAIRA-v1.0 (Evidence-Gated Agent)
+            else:  # CAIRA-v1.0 (Evidence-Gated Agent, scenario-configuration benchmark)
                 conf = float(config.get("expected_confidence", 0.75))
-                if conf >= 0.75:
-                    predicted_class = "MALICIOUS"
-                    action = "SIMULATED CONTAINMENT"
-                elif conf >= 0.40:
-                    predicted_class = "UNCERTAIN"
-                    action = "ESCALATE TO HUMAN ANALYST"
-                else:
-                    predicted_class = "BENIGN"
-                    action = "NO ACTION"
+                predicted_class = resolve_verdict(conf).upper()
+                action = action_labels[resolve_action(conf)]
 
-                egar = 1.0
+                egar = 1.0 if predicted_class == expected_class else 0.0
                 fp = (predicted_class == "MALICIOUS" and expected_class != "MALICIOUS")
                 audit_comp = 1.0
                 traceability = 1.0
-                ttfc = round(random.uniform(0.8, 1.4), 2)
+                # Deterministic per-scenario latency estimate (no wall-clock sampling).
+                ttfc = round(1.0 + (idx * 0.05), 2)
                 blast_rad = "Low"
                 calib_err = round(abs(conf - (1.0 if expected_class == "MALICIOUS" else (0.5 if expected_class == "UNCERTAIN" else 0.0))), 2)
 
@@ -212,5 +222,7 @@ def run_evaluation_harness(db: Session, agent_type: str = "CAIRA-v1.0") -> Dict[
             "evaluation_run_id": run_id,
             "agent_type": agent_type,
             "scenarios_evaluated": len(results),
+            "synthetic": True,
+            "metric_source": "synthetic_scenario_config",
             "evaluation_records": results
         }
