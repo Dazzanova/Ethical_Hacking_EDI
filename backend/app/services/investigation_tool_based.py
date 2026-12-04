@@ -55,20 +55,43 @@ def run_tool_based_investigation(
     if not alert:
         raise ValueError(f"Alert {alert_id} not found")
 
-    invocations = _invoke_tools(db, alert)
-    evidence_log = [item for item, _, _ in invocations]
-    assessment = assess_confidence(evidence_log)
-    confidence = assessment.confidence
-    classification = resolve_verdict(confidence).upper()
-    action = resolve_action(confidence).upper()
-
     with InvestigationTransaction(db, alert_id) as tx:
+        tx.record_event(
+            event_type="ALERT_INGESTED",
+            reasoning_step="Alert accepted by the investigation pipeline.",
+            event_content={
+                "alert_type": alert.type,
+                "severity": alert.severity,
+                "source_ip": alert.source_ip,
+                "target_asset": alert.target_asset,
+            },
+        )
+        tx.record_event(
+            event_type="NORMALIZED",
+            reasoning_step="Alert normalized into the investigation schema.",
+            event_content={"user": alert.user, "status": "INVESTIGATING"},
+        )
+
+        invocations = _invoke_tools(db, alert)
+        evidence_log = [item for item, _, _ in invocations]
+
         for evidence_item, argument, elapsed_ms in invocations:
             tx.record_tool_call(
                 tool_name=evidence_item.source_tool,
                 input_query=f"{evidence_item.source_tool}:{argument}",
                 output_result=json.dumps(evidence_item.content),
                 execution_time_ms=elapsed_ms,
+            )
+            tx.record_event(
+                event_type="TOOL_CALL",
+                reasoning_step=f"Executed {evidence_item.source_tool}.",
+                event_content={
+                    "tool_name": evidence_item.source_tool,
+                    "input": argument,
+                    "execution_time_ms": elapsed_ms,
+                    "source_id": evidence_item.source_id,
+                },
+                actor="agent",
             )
 
         evidence_payload = []
@@ -94,8 +117,38 @@ def run_tool_based_investigation(
             )
 
         evidence_records = tx.record_evidence(evidence_payload)
-        cited_ids = [record.evidence_id for record in evidence_records]
+        for record in evidence_records:
+            tx.record_event(
+                event_type="EVIDENCE_RECORDED",
+                reasoning_step=f"Recorded evidence {record.evidence_id}.",
+                event_content={
+                    "evidence_id": record.evidence_id,
+                    "tool_name": record.tool_name,
+                    "trust_tier": record.trust_tier,
+                    "raw_strength": record.raw_strength,
+                },
+                actor="agent",
+            )
 
+        assessment = assess_confidence(evidence_log)
+        confidence = assessment.confidence
+        classification = resolve_verdict(confidence).upper()
+        action = resolve_action(confidence).upper()
+
+        tx.record_event(
+            event_type="CONFIDENCE_COMPUTED",
+            reasoning_step="Computed reliability-weighted confidence.",
+            event_content={
+                "confidence": confidence,
+                "classification": classification,
+                "conflict_score": assessment.conflict_score,
+                "corroboration_bonus": assessment.corroboration_bonus,
+                "independent_sources": assessment.independent_sources,
+            },
+            actor="agent",
+        )
+
+        cited_ids = [record.evidence_id for record in evidence_records]
         decision = tx.record_decision(
             confidence=confidence,
             llm_reported_confidence=confidence,
@@ -116,9 +169,11 @@ def run_tool_based_investigation(
             event_type="DECISION_FINALIZED",
             reasoning_step=decision.decision_reason,
             event_content={
+                "decision_id": decision.id,
                 "confidence": confidence,
                 "classification": classification,
                 "action": action,
+                "cited_evidence": cited_ids,
                 "evidence_count": len(evidence_records),
                 "tool_count": len(invocations),
                 "conflict_score": assessment.conflict_score,
@@ -126,6 +181,19 @@ def run_tool_based_investigation(
                 "independent_sources": assessment.independent_sources,
                 "conflicting_sources": assessment.conflicting_sources,
             },
+        )
+
+        tx.record_event(
+            event_type=(
+                "ACTION_SIMULATED" if action != "NONE" else "ACTION_DEFERRED"
+            ),
+            reasoning_step=(
+                "Simulated containment requested."
+                if action != "NONE"
+                else "No automated action; alert remains monitored."
+            ),
+            event_content={"action": action, "simulated": True},
+            actor="agent",
         )
 
         tx.commit()

@@ -50,6 +50,8 @@ class InvestigationTransaction:
         self.decision_record: DecisionRecord = None
         self.audit_record: AuditTrailRow = None
         self.committed = False
+        self._event_step = 0
+        self.events: List[AuditTrailRow] = []
         
     def __enter__(self):
         """Enter transaction context."""
@@ -257,26 +259,25 @@ class InvestigationTransaction:
         self.decision_record = decision
         return decision
     
-    def record_audit(
+    def record_event(
         self,
-        event_type: str = "DECISION_FINALIZED",
+        event_type: str,
         reasoning_step: str = "",
-        event_content: Dict[str, Any] = None
+        event_content: Dict[str, Any] = None,
+        actor: str = "system",
     ) -> AuditTrailRow:
         """
-        Record audit trail entry for this investigation.
-        
-        Args:
-            event_type: Type of audit event
-            reasoning_step: Reasoning description
-            event_content: Event metadata
-        
-        Returns:
-            Persisted AuditTrailRow
+        Append one step of the investigation to the hash-chained audit log.
+
+        Every event records its causal position (``step_order``) and an actor
+        (``agent``, ``system``, or ``analyst``) inside the event payload, so the
+        investigation can be reconstructed from audit rows alone.
         """
-        if event_content is None:
-            event_content = {}
-        
+        self._event_step += 1
+        content = dict(event_content or {})
+        content.setdefault("actor", actor)
+        content["step_order"] = self._event_step
+
         audit = append_audit_record(
             db=self.db,
             alert_id=self.alert_id,
@@ -284,9 +285,30 @@ class InvestigationTransaction:
             event_type=event_type,
             reasoning_step=reasoning_step,
             evidence_ids=[e.evidence_id for e in self.evidence_records],
-            event_content=json.dumps(event_content)
+            event_content=json.dumps(content, sort_keys=True),
+            step_order=self._event_step,
         )
-        
+        self.events.append(audit)
+        return audit
+
+    def record_audit(
+        self,
+        event_type: str = "DECISION_FINALIZED",
+        reasoning_step: str = "",
+        event_content: Dict[str, Any] = None
+    ) -> AuditTrailRow:
+        """
+        Record the decision audit entry for this investigation.
+
+        Kept as the compatibility entrypoint; all investigation steps now go
+        through :meth:`record_event` so the audit trail is event-sourced.
+        """
+        audit = self.record_event(
+            event_type=event_type,
+            reasoning_step=reasoning_step,
+            event_content=event_content,
+            actor="agent",
+        )
         self.audit_record = audit
         return audit
     

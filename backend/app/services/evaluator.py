@@ -25,11 +25,8 @@ from sqlalchemy.orm import Session
 from app.models.domain import (
     AlertRecord,
     AuditTrailRow,
-    DecisionRecord,
     Evaluation,
-    Evidence,
     Scenario,
-    ToolCall,
 )
 from app.services.audit_engine import verify_audit_chain
 from app.services.decision import resolve_action, resolve_verdict
@@ -182,20 +179,32 @@ def _blast_radius(action: str, criticality: float) -> str:
     return "Low"
 
 
-def _traceability(db: Session, alert_id: str) -> float:
-    """Fraction of expected provenance node groups that are actually present."""
-    tool_calls = db.query(ToolCall).filter(ToolCall.alert_id == alert_id).count()
-    evidence = db.query(Evidence).filter(Evidence.alert_id == alert_id).count()
-    decisions = db.query(DecisionRecord).filter(DecisionRecord.alert_id == alert_id).count()
-    audits = db.query(AuditTrailRow).filter(AuditTrailRow.alert_id == alert_id).count()
+_EXPECTED_EVENTS = {
+    "ALERT_INGESTED",
+    "NORMALIZED",
+    "TOOL_CALL",
+    "EVIDENCE_RECORDED",
+    "CONFIDENCE_COMPUTED",
+    "DECISION_FINALIZED",
+    "ACTION",  # either ACTION_SIMULATED or ACTION_DEFERRED
+}
 
-    node_groups = [
-        tool_calls >= 3,
-        evidence >= 3,
-        decisions == 1,
-        audits >= 1,
-    ]
-    return round(sum(1 for present in node_groups if present) / len(node_groups), 4)
+
+def _traceability(db: Session, alert_id: str) -> float:
+    """Fraction of the event-sourced investigation steps present in the audit log."""
+    events = (
+        db.query(AuditTrailRow)
+        .filter(AuditTrailRow.alert_id == alert_id)
+        .all()
+    )
+    present = set()
+    for event in events:
+        event_type = str(event.event_type)
+        if event_type.startswith("ACTION_"):
+            present.add("ACTION")
+        else:
+            present.add(event_type)
+    return round(len(_EXPECTED_EVENTS & present) / len(_EXPECTED_EVENTS), 4)
 
 
 def _chain_is_valid(db: Session) -> bool:

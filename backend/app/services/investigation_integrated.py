@@ -76,6 +76,22 @@ def run_investigation_pipeline_integrated(
     
     # Start atomic transaction
     with InvestigationTransaction(db, alert_id_str) as tx:
+        tx.record_event(
+            event_type="ALERT_INGESTED",
+            reasoning_step="Alert accepted by the investigation pipeline.",
+            event_content={
+                "alert_type": alert_record.type,
+                "severity": alert_record.severity,
+                "source_ip": alert_record.source_ip,
+                "target_asset": alert_record.target_asset,
+            },
+        )
+        tx.record_event(
+            event_type="NORMALIZED",
+            reasoning_step="Alert normalized into the investigation schema.",
+            event_content={"user": alert_record.user, "status": "INVESTIGATING"},
+        )
+
         # Step 1: Run the actual agent investigation
         # This returns evidence_log and raw decision without persisting ToolCalls
         raw_decision, evidence_log = run_agent_investigation(db, alert_id_str)
@@ -102,6 +118,16 @@ def run_investigation_pipeline_integrated(
                 execution_time_ms=execution_time_ms
             )
             tool_call_records.append(tool_call)
+            tx.record_event(
+                event_type="TOOL_CALL",
+                reasoning_step=f"Executed {tool_name}.",
+                event_content={
+                    "tool_name": tool_name,
+                    "execution_time_ms": execution_time_ms,
+                    "source_id": getattr(evidence_item, "source_id", None),
+                },
+                actor="agent",
+            )
         
         # Step 3: Record Evidence items
         # Each evidence item in evidence_log corresponds to one ToolCall
@@ -129,10 +155,31 @@ def run_investigation_pipeline_integrated(
             })
         
         evidence_records = tx.record_evidence(evidence_items_data)
+        for record in evidence_records:
+            tx.record_event(
+                event_type="EVIDENCE_RECORDED",
+                reasoning_step=f"Recorded evidence {record.evidence_id}.",
+                event_content={
+                    "evidence_id": record.evidence_id,
+                    "tool_name": record.tool_name,
+                    "trust_tier": record.trust_tier,
+                    "raw_strength": record.raw_strength,
+                },
+                actor="agent",
+            )
         
         # Step 4: Calculate final confidence (override LLM's self-reported)
         computed_confidence = compute_confidence(evidence_log)
         llm_reported = raw_decision.confidence
+        tx.record_event(
+            event_type="CONFIDENCE_COMPUTED",
+            reasoning_step="Computed reliability-weighted confidence.",
+            event_content={
+                "confidence": computed_confidence,
+                "llm_reported": llm_reported,
+            },
+            actor="agent",
+        )
         
         # Step 5: Record Decision
         decision = tx.record_decision(
@@ -150,12 +197,28 @@ def run_investigation_pipeline_integrated(
             event_type="DECISION_FINALIZED",
             reasoning_step=decision.decision_reason,
             event_content={
+                "decision_id": decision.id,
                 "confidence": computed_confidence,
                 "llm_reported": llm_reported,
                 "action": decision.action,
+                "cited_evidence": decision.cited_evidence,
                 "evidence_count": len(evidence_records),
                 "tool_count": len(tool_call_records)
             }
+        )
+        tx.record_event(
+            event_type=(
+                "ACTION_SIMULATED"
+                if decision.action.lower() != "none"
+                else "ACTION_DEFERRED"
+            ),
+            reasoning_step=(
+                "Simulated containment requested."
+                if decision.action.lower() != "none"
+                else "No automated action; alert remains monitored."
+            ),
+            event_content={"action": decision.action, "simulated": True},
+            actor="agent",
         )
         
         # Explicit commit (all-or-nothing)

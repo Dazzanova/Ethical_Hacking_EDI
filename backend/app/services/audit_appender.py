@@ -85,7 +85,8 @@ def append_audit_record(
     event_content: str,
     reasoning_step: str = "",
     evidence_ids: list = None,
-    decision_id: int = None
+    decision_id: int = None,
+    step_order: int = 0
 ) -> AuditTrailRow:
     """
     Atomically appends a new audit record to the chain with serialized writes.
@@ -174,6 +175,7 @@ def append_audit_record(
             previous_hash=previous_hash,
             current_hash=current_hash,
             verification_status="VALID",
+            step_order=step_order,
             timestamp=timestamp,
             is_evaluation=EvaluationContext.is_in_evaluation(),
             evaluation_run_id=EvaluationContext.get_current_run_id()
