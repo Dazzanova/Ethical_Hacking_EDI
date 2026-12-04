@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { ChevronDown, ChevronUp, ArrowRight, ShieldCheck, AlertCircle } from "lucide-react";
 import { fetchAlerts, fetchEvidence, fetchAlertDetail } from "@/lib/api";
+import { useConfidencePolicy, type ConfidencePolicy } from "@/lib/useConfidencePolicy";
 
 type Method = "WEIGHTED_TRUST" | "UNWEIGHTED_AVERAGE";
 
@@ -37,24 +38,27 @@ const CONF_LEVEL_STYLES: Record<string, { color: string }> = {
   LOW:    { color: "#34d399" },
 };
 
-function getConfidenceLevel(score: number): "HIGH" | "MEDIUM" | "LOW" {
-  if (score >= 0.75) return "HIGH";
-  if (score >= 0.40) return "MEDIUM";
+function getConfidenceLevel(score: number, policy: ConfidencePolicy): "HIGH" | "MEDIUM" | "LOW" {
+  if (score >= policy.malicious_threshold) return "HIGH";
+  if (score >= policy.uncertain_threshold) return "MEDIUM";
   return "LOW";
 }
 
-function getClassification(score: number): "MALICIOUS" | "UNCERTAIN" | "BENIGN" {
-  if (score >= 0.75) return "MALICIOUS";
-  if (score >= 0.40) return "UNCERTAIN";
+function getClassification(score: number, policy: ConfidencePolicy): "MALICIOUS" | "UNCERTAIN" | "BENIGN" {
+  if (score >= policy.malicious_threshold) return "MALICIOUS";
+  if (score >= policy.uncertain_threshold) return "UNCERTAIN";
   return "BENIGN";
 }
 
-function getRecommendedAction(cls: string) {
+function getRecommendedAction(cls: string, policy: ConfidencePolicy) {
+  const malicious = policy.malicious_threshold.toFixed(2);
+  const uncertain = policy.uncertain_threshold.toFixed(2);
+  const belowMalicious = Math.max(0, policy.malicious_threshold - 0.01).toFixed(2);
   if (cls === "MALICIOUS")
-    return { action: "Initiate Simulated Containment", reason: "Confidence exceeds the 0.75 malicious threshold. Multiple high-trust evidence sources corroborate the classification.", urgency: "Immediate" };
+    return { action: "Initiate Simulated Containment", reason: `Confidence exceeds the ${malicious} malicious threshold. Multiple high-trust evidence sources corroborate the classification.`, urgency: "Immediate" };
   if (cls === "UNCERTAIN")
-    return { action: "Escalate to Tier-2 Analyst", reason: "Confidence falls within the inconclusive band (0.40–0.74). Human review is required before any containment action.", urgency: "Within 1 hour" };
-  return { action: "Log and Monitor", reason: "Confidence is below the 0.40 threshold. Current evidence does not support active containment.", urgency: "Routine" };
+    return { action: "Escalate to Tier-2 Analyst", reason: `Confidence falls within the inconclusive band (${uncertain}–${belowMalicious}). Human review is required before any containment action.`, urgency: "Within 1 hour" };
+  return { action: "Log and Monitor", reason: `Confidence is below the ${uncertain} threshold. Current evidence does not support active containment.`, urgency: "Routine" };
 }
 
 function Divider({ label }: { label: string }) {
@@ -69,6 +73,7 @@ function Divider({ label }: { label: string }) {
 }
 
 export default function AgentReasoningPage() {
+  const policy = useConfidencePolicy();
   const [alerts, setAlerts] = useState<any[]>([]);
   const [selectedAlertId, setSelectedAlertId] = useState<string>("");
   const [selectedAlert, setSelectedAlert] = useState<any>(null);
@@ -125,9 +130,9 @@ export default function AgentReasoningPage() {
     : 0;
 
   const confidencePct = Math.round(finalScore * 100);
-  const confidenceLevel = getConfidenceLevel(finalScore);
-  const classification = getClassification(finalScore);
-  const recommendation = getRecommendedAction(classification);
+  const confidenceLevel = getConfidenceLevel(finalScore, policy);
+  const classification = getClassification(finalScore, policy);
+  const recommendation = getRecommendedAction(classification, policy);
   const clsStyle = CLS_STYLES[classification];
   const confLevelColor = CONF_LEVEL_STYLES[confidenceLevel].color;
 

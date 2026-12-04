@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { Lock, Sliders, History } from "lucide-react";
 import { fetchAllDecisions } from "@/lib/api";
+import { useConfidencePolicy, type ConfidencePolicy } from "@/lib/useConfidencePolicy";
 
 interface DecisionRule {
   range: string;
@@ -14,58 +15,67 @@ interface DecisionRule {
   border: string;
 }
 
-const DECISION_RULES: DecisionRule[] = [
-  {
-    range: "≥ 0.75",
-    label: "MALICIOUS",
-    action: "Initiate Simulated Containment",
-    description: "Confidence exceeds the malicious threshold. Automated containment is triggered in simulation mode. No real infrastructure is modified.",
-    color: "#f87171",
-    bg: "rgba(248,113,113,0.08)",
-    border: "rgba(248,113,113,0.25)",
-  },
-  {
-    range: "0.40 – 0.74",
-    label: "UNCERTAIN",
-    action: "Escalate to Tier-2 Analyst",
-    description: "Confidence falls within the inconclusive band. Evidence is present but insufficient for automated action. Human review is required.",
-    color: "#fbbf24",
-    bg: "rgba(251,191,36,0.08)",
-    border: "rgba(251,191,36,0.25)",
-  },
-  {
-    range: "< 0.40",
-    label: "BENIGN",
-    action: "Log and Monitor",
-    description: "Confidence is below the action threshold. Current evidence does not support active containment or escalation.",
-    color: "#34d399",
-    bg: "rgba(52,211,153,0.08)",
-    border: "rgba(52,211,153,0.25)",
-  },
-];
+function buildDecisionRules(policy: ConfidencePolicy): DecisionRule[] {
+  const uncertain = policy.uncertain_threshold.toFixed(2);
+  const malicious = policy.malicious_threshold.toFixed(2);
+  const belowMalicious = Math.max(0, policy.malicious_threshold - 0.01).toFixed(2);
 
-function getDecisionRule(score: number): DecisionRule {
-  if (score >= 0.75) return DECISION_RULES[0];
-  if (score >= 0.40) return DECISION_RULES[1];
-  return DECISION_RULES[2];
+  return [
+    {
+      range: `≥ ${malicious}`,
+      label: "MALICIOUS",
+      action: "Initiate Simulated Containment",
+      description: "Confidence meets the malicious threshold. Automated containment is triggered in simulation mode. No real infrastructure is modified.",
+      color: "#f87171",
+      bg: "rgba(248,113,113,0.08)",
+      border: "rgba(248,113,113,0.25)",
+    },
+    {
+      range: `${uncertain} – ${belowMalicious}`,
+      label: "UNCERTAIN",
+      action: "Escalate to Tier-2 Analyst",
+      description: "Confidence falls within the inconclusive band. Evidence is present but insufficient for automated action. Human review is required.",
+      color: "#fbbf24",
+      bg: "rgba(251,191,36,0.08)",
+      border: "rgba(251,191,36,0.25)",
+    },
+    {
+      range: `< ${uncertain}`,
+      label: "BENIGN",
+      action: "Log and Monitor",
+      description: "Confidence is below the action threshold. Current evidence does not support active containment or escalation.",
+      color: "#34d399",
+      bg: "rgba(52,211,153,0.08)",
+      border: "rgba(52,211,153,0.25)",
+    },
+  ];
 }
 
-function ThresholdBar({ score }: { score: number }) {
+function getDecisionRule(score: number, rules: DecisionRule[], policy: ConfidencePolicy): DecisionRule {
+  if (score >= policy.malicious_threshold) return rules[0];
+  if (score >= policy.uncertain_threshold) return rules[1];
+  return rules[2];
+}
+
+function ThresholdBar({ score, policy }: { score: number; policy: ConfidencePolicy }) {
   const pct = Math.round(score * 100);
-  const rule = getDecisionRule(score);
+  const rules = buildDecisionRules(policy);
+  const rule = getDecisionRule(score, rules, policy);
+  const uncertainPct = policy.uncertain_threshold * 100;
+  const maliciousPct = policy.malicious_threshold * 100;
 
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "var(--text-muted)", marginBottom: 6 }}>
-        <span style={{ color: "#34d399" }}>BENIGN &lt;0.40</span>
-        <span style={{ color: "#fbbf24" }}>UNCERTAIN 0.40–0.74</span>
-        <span style={{ color: "#f87171" }}>MALICIOUS ≥0.75</span>
+        <span style={{ color: "#34d399" }}>BENIGN &lt;{policy.uncertain_threshold.toFixed(2)}</span>
+        <span style={{ color: "#fbbf24" }}>UNCERTAIN {policy.uncertain_threshold.toFixed(2)}–{Math.max(0, policy.malicious_threshold - 0.01).toFixed(2)}</span>
+        <span style={{ color: "#f87171" }}>MALICIOUS ≥{policy.malicious_threshold.toFixed(2)}</span>
       </div>
 
       <div style={{ position: "relative", height: 8, borderRadius: 2, background: "var(--border-subtle)", overflow: "hidden" }}>
-        <div style={{ position: "absolute", left: 0, top: 0, width: "40%", height: "100%", background: "rgba(52,211,153,0.12)" }} />
-        <div style={{ position: "absolute", left: "40%", top: 0, width: "35%", height: "100%", background: "rgba(251,191,36,0.12)" }} />
-        <div style={{ position: "absolute", left: "75%", top: 0, width: "25%", height: "100%", background: "rgba(248,113,113,0.12)" }} />
+        <div style={{ position: "absolute", left: 0, top: 0, width: `${uncertainPct}%`, height: "100%", background: "rgba(52,211,153,0.12)" }} />
+        <div style={{ position: "absolute", left: `${uncertainPct}%`, top: 0, width: `${maliciousPct - uncertainPct}%`, height: "100%", background: "rgba(251,191,36,0.12)" }} />
+        <div style={{ position: "absolute", left: `${maliciousPct}%`, top: 0, width: `${100 - maliciousPct}%`, height: "100%", background: "rgba(248,113,113,0.12)" }} />
         <div
           style={{
             position: "absolute",
@@ -78,8 +88,8 @@ function ThresholdBar({ score }: { score: number }) {
             transition: "width 0.2s ease",
           }}
         />
-        <div style={{ position: "absolute", left: "40%", top: 0, width: 1, height: "100%", background: "var(--bg-surface)" }} />
-        <div style={{ position: "absolute", left: "75%", top: 0, width: 1, height: "100%", background: "var(--bg-surface)" }} />
+        <div style={{ position: "absolute", left: `${uncertainPct}%`, top: 0, width: 1, height: "100%", background: "var(--bg-surface)" }} />
+        <div style={{ position: "absolute", left: `${maliciousPct}%`, top: 0, width: 1, height: "100%", background: "var(--bg-surface)" }} />
       </div>
 
       <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "var(--text-muted)", marginTop: 4 }}>
@@ -105,6 +115,8 @@ function SectionLabel({ label }: { label: string }) {
 }
 
 export default function DecisionCenterPage() {
+  const policy = useConfidencePolicy();
+  const decisionRules = buildDecisionRules(policy);
   const [testScore, setTestScore] = useState(0.84);
   const [realDecisions, setRealDecisions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -121,7 +133,7 @@ export default function DecisionCenterPage() {
       });
   }, []);
 
-  const rule = getDecisionRule(testScore);
+  const rule = getDecisionRule(testScore, decisionRules, policy);
 
   return (
     <div style={{ maxWidth: 900, display: "flex", flexDirection: "column", gap: 20 }}>
@@ -187,7 +199,7 @@ export default function DecisionCenterPage() {
             )}
 
             {!loading && realDecisions.map((d: any) => {
-              const dRule = getDecisionRule(d.confidence || 0);
+              const dRule = getDecisionRule(d.confidence || 0, decisionRules, policy);
               return (
                 <tr key={d.id} style={{ borderBottom: "1px solid var(--bg-surface)" }}>
                   <td style={{ padding: "10px 14px", fontFamily: "monospace", fontSize: 11, color: "var(--accent-blue)" }}>
@@ -258,7 +270,7 @@ export default function DecisionCenterPage() {
           style={{ width: "100%", cursor: "pointer", accentColor: rule.color }}
         />
 
-        <ThresholdBar score={testScore} />
+        <ThresholdBar score={testScore} policy={policy} />
       </div>
 
       {/* Triggered rule banner */}

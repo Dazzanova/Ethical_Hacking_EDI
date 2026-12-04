@@ -107,6 +107,19 @@ export async function fetchEvaluationResults() {
   return res.json();
 }
 
+export async function fetchConfidencePolicy() {
+  const res = await apiFetch(`${API_BASE}/evaluation/policy`, { cache: "no-store" });
+  return res.json();
+}
+
+export async function fetchCalibrationReport(agentVersion: string = "CAIRA-v1.0") {
+  const res = await apiFetch(
+    `${API_BASE}/evaluation/calibration?agent_version=${encodeURIComponent(agentVersion)}`,
+    { cache: "no-store" },
+  );
+  return res.json();
+}
+
 export async function runEvaluationHarness(agentVersion: string = "CAIRA-v1.0") {
   const res = await apiFetch(
     `${API_BASE}/evaluation/run?agent_version=${encodeURIComponent(agentVersion)}`,
