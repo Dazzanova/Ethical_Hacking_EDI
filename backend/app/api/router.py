@@ -319,8 +319,13 @@ def get_evaluation_results(db: Session = Depends(get_db)):
         }
 
     return {
-        "synthetic": True,
-        "metric_source": "synthetic_scenario_config",
+        "synthetic": False,
+        "metric_source": (
+            "executed_investigation_pipeline"
+            if caira_results
+            else "no_caira_results"
+        ),
+        "baseline_synthetic": True,
         "caira_metrics": calc_summary(caira_results),
         "baseline_metrics": calc_summary(baseline_results),
         "scenarios": [

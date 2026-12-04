@@ -97,7 +97,8 @@ export default function EvaluationHarnessPage() {
           </h1>
           <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
             Robustness testing across 8 manipulated and conflicting scenarios.
-            Metrics are derived from scenario configurations (synthetic benchmark), not live agent runs.
+            CAIRA metrics are derived from executed investigations (real tool calls, evidence,
+            decisions, and the verified audit chain); the baseline is a synthetic rule mock.
           </p>
         </div>
         <button

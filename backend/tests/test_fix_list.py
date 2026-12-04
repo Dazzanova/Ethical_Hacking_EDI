@@ -126,11 +126,15 @@ def test_evaluation_harness_is_deterministic(test_db):
     first = run_evaluation_harness(test_db, agent_type="CAIRA-v1.0")
     second = run_evaluation_harness(test_db, agent_type="CAIRA-v1.0")
 
-    assert [r.ttfc for r in first["evaluation_records"]] == [
-        r.ttfc for r in second["evaluation_records"]
+    # Latency is measured, so only the decision outcomes must be reproducible.
+    assert [r.predicted_class for r in first["evaluation_records"]] == [
+        r.predicted_class for r in second["evaluation_records"]
     ]
-    assert [r.confidence for r in first["evaluation_records"]] == [
-        r.confidence for r in second["evaluation_records"]
+    assert [r.action for r in first["evaluation_records"]] == [
+        r.action for r in second["evaluation_records"]
+    ]
+    assert [round(r.confidence, 6) for r in first["evaluation_records"]] == [
+        round(r.confidence, 6) for r in second["evaluation_records"]
     ]
 
 def test_seed_database_does_not_run_evaluation_harness(test_db):

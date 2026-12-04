@@ -1,0 +1,128 @@
+"""
+Deterministic, LLM-free investigation that runs the real tools.
+
+The production path (``run_investigation_pipeline_integrated``) delegates tool
+selection to an LLM. The evaluation harness needs the same persistence and
+decision semantics without non-deterministic model calls, so this module calls
+all three tools directly, computes trust-weighted confidence, and writes the
+full provenance chain through ``InvestigationTransaction``.
+
+It is used only by the evaluation harness; it is not exposed by the API.
+"""
+
+import json
+import time
+from typing import Any, Dict, List, Tuple
+
+from sqlalchemy.orm import Session
+
+from app.models.domain import AlertRecord
+from app.services.decision import resolve_action, resolve_verdict
+from app.services.investigation import compute_confidence
+from app.services.investigation_transactions import InvestigationTransaction
+from app.services.tools import (
+    asset_criticality_lookup,
+    log_lookup,
+    threat_intel_lookup,
+)
+
+TRUST_WEIGHTS = {"VERIFIED": 1.0, "CORROBORATED": 0.6, "UNTRUSTED": 0.2}
+
+
+def _invoke_tools(
+    db: Session, alert: AlertRecord
+) -> List[Tuple[Any, str, float]]:
+    calls = (
+        (log_lookup, alert.user),
+        (threat_intel_lookup, alert.source_ip),
+        (asset_criticality_lookup, alert.target_asset),
+    )
+    invocations = []
+    for tool_fn, argument in calls:
+        started = time.perf_counter()
+        evidence_item = tool_fn(db, argument)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        invocations.append((evidence_item, argument, round(elapsed_ms, 4)))
+    return invocations
+
+
+def run_tool_based_investigation(
+    db: Session, alert_id: str, scoring_method: str = "WEIGHTED_TRUST"
+) -> Dict[str, Any]:
+    """Run the three real tools and persist the complete provenance chain."""
+    alert = db.query(AlertRecord).filter(AlertRecord.alert_id == alert_id).first()
+    if not alert:
+        raise ValueError(f"Alert {alert_id} not found")
+
+    invocations = _invoke_tools(db, alert)
+    evidence_log = [item for item, _, _ in invocations]
+    confidence = compute_confidence(evidence_log)
+    classification = resolve_verdict(confidence).upper()
+    action = resolve_action(confidence).upper()
+
+    with InvestigationTransaction(db, alert_id) as tx:
+        for evidence_item, argument, elapsed_ms in invocations:
+            tx.record_tool_call(
+                tool_name=evidence_item.source_tool,
+                input_query=f"{evidence_item.source_tool}:{argument}",
+                output_result=json.dumps(evidence_item.content),
+                execution_time_ms=elapsed_ms,
+            )
+
+        evidence_payload = []
+        for idx, (evidence_item, _, _) in enumerate(invocations, start=1):
+            tier = str(evidence_item.trust_tier).upper()
+            evidence_payload.append(
+                {
+                    "evidence_id": f"EV-{alert_id}-{idx}",
+                    "tool_name": evidence_item.source_tool,
+                    "evidence_type": "TOOL_LOOKUP",
+                    "content": evidence_item.content,
+                    "evidence_score": float(evidence_item.raw_strength),
+                    "trust_tier": tier,
+                    "trust_weight": TRUST_WEIGHTS.get(tier, 0.2),
+                    "reason": f"Evidence from {evidence_item.source_tool}",
+                    "raw_strength": float(evidence_item.raw_strength),
+                    "cited": True,
+                }
+            )
+
+        evidence_records = tx.record_evidence(evidence_payload)
+        cited_ids = [record.evidence_id for record in evidence_records]
+
+        decision = tx.record_decision(
+            confidence=confidence,
+            llm_reported_confidence=confidence,
+            classification=classification,
+            action=action,
+            scoring_method=scoring_method,
+            decision_reason=(
+                f"Deterministic tool-based investigation for {alert_id}: "
+                f"computed confidence {confidence:.4f} from {len(evidence_records)} evidence items."
+            ),
+            cited_evidence=cited_ids,
+        )
+
+        audit = tx.record_audit(
+            event_type="DECISION_FINALIZED",
+            reasoning_step=decision.decision_reason,
+            event_content={
+                "confidence": confidence,
+                "classification": classification,
+                "action": action,
+                "evidence_count": len(evidence_records),
+                "tool_count": len(invocations),
+            },
+        )
+
+        tx.commit()
+
+    return {
+        "confidence": confidence,
+        "classification": classification,
+        "action": action,
+        "decision": decision,
+        "evidence": evidence_records,
+        "audit": audit,
+        "provenance": tx.get_provenance_chain(),
+    }

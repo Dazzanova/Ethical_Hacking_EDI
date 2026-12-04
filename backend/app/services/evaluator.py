@@ -1,19 +1,44 @@
 """
 Evaluation harness.
 
-IMPORTANT — SYNTHETIC METRICS:
-This harness does NOT execute live investigations or LLM calls. It derives CAIRA
-results from each scenario's configured ``expected_confidence`` and a deterministic
-rule set. It is a scenario-configuration benchmark, not a measurement of live agent
-behaviour. Responses are explicitly labelled ``synthetic: True`` by the API.
+CAIRA scenarios are executed through the real investigation pipeline: each
+scenario materialises telemetry, runs the three production tools, and persists
+Alert → ToolCall → Evidence → Decision → Audit records. Metrics are then derived
+from those persisted records, so a regression in the agent changes the score.
+
+The ``Baseline-Mock`` agent remains a deterministic rule-based strawman; it is
+explicitly labelled synthetic.
+
+IMPORTANT — still simulated in this phase:
+The production pipeline's LLM reasoning is replaced by a deterministic tool-based
+investigation (``investigation_tool_based``). This makes the benchmark
+reproducible and free of model non-determinism, but it still does not measure
+prompt/tool-choice behaviour. Classification and confidence come from real tool
+outputs and the production trust-weighted confidence function.
 """
 
 import json
-from typing import Dict, Any
+import time
+from typing import Dict, Any, List, Tuple
 from sqlalchemy.orm import Session
-from app.models.domain import Scenario, Evaluation
-from app.services.evaluation_context import evaluation_run
+
+from app.models.domain import (
+    AlertRecord,
+    AuditTrailRow,
+    DecisionRecord,
+    Evaluation,
+    Evidence,
+    Scenario,
+    ToolCall,
+)
+from app.services.audit_engine import verify_audit_chain
 from app.services.decision import resolve_action, resolve_verdict
+from app.services.evaluation_context import evaluation_run
+from app.services.investigation_tool_based import run_tool_based_investigation
+from app.services.scenario_fixtures import (
+    cleanup_scenario_telemetry,
+    create_scenario_telemetry,
+)
 
 PREDEFINED_SCENARIOS = [
     {
@@ -130,99 +155,236 @@ PREDEFINED_SCENARIOS = [
     }
 ]
 
+BASELINE_ACTION = "CONTAINED (UNVERIFIED)"
+NO_ACTION = "NO ACTION"
+
+
+def _seed_scenarios(db: Session) -> List[Scenario]:
+    scenarios = db.query(Scenario).all()
+    if scenarios:
+        return scenarios
+    for scenario_data in PREDEFINED_SCENARIOS:
+        db.add(Scenario(**scenario_data))
+    db.commit()
+    return db.query(Scenario).all()
+
+
+def _evaluation_alert_id(run_id: str, scenario_id: str) -> str:
+    return f"EVAL-{run_id}-{scenario_id}"
+
+
+def _blast_radius(action: str, criticality: float) -> str:
+    """Derive blast radius from the action and the target asset's criticality."""
+    if action == "ISOLATE_HOST":
+        return "High" if criticality >= 0.8 else "Medium"
+    if action == "ESCALATE":
+        return "Medium"
+    return "Low"
+
+
+def _traceability(db: Session, alert_id: str) -> float:
+    """Fraction of expected provenance node groups that are actually present."""
+    tool_calls = db.query(ToolCall).filter(ToolCall.alert_id == alert_id).count()
+    evidence = db.query(Evidence).filter(Evidence.alert_id == alert_id).count()
+    decisions = db.query(DecisionRecord).filter(DecisionRecord.alert_id == alert_id).count()
+    audits = db.query(AuditTrailRow).filter(AuditTrailRow.alert_id == alert_id).count()
+
+    node_groups = [
+        tool_calls >= 3,
+        evidence >= 3,
+        decisions == 1,
+        audits >= 1,
+    ]
+    return round(sum(1 for present in node_groups if present) / len(node_groups), 4)
+
+
+def _chain_is_valid(db: Session) -> bool:
+    rows = db.query(AuditTrailRow).order_by(AuditTrailRow.id.asc()).all()
+    record_dicts = [
+        {
+            "previous_hash": row.previous_hash,
+            "current_hash": row.current_hash,
+            "timestamp": row.timestamp,
+            "event_type": row.event_type,
+            "event_content": row.event_content,
+        }
+        for row in rows
+    ]
+    return bool(verify_audit_chain(record_dicts)["verified"])
+
+
+def _run_caira_scenario(
+    db: Session, scenario: Scenario, run_id: str
+) -> Dict[str, Any]:
+    """Execute one scenario through the real tool-based investigation pipeline."""
+    config = json.loads(scenario.configuration or "{}")
+    alert_type = str(config.get("alert_type", "Unknown Alert"))
+    source_ip = str(config.get("source_ip", "0.0.0.0"))
+    target_asset = str(config.get("target_asset", "UNKNOWN-ASSET"))
+    user = f"eval-user-{scenario.scenario_id}"
+
+    alert_id = _evaluation_alert_id(run_id, scenario.scenario_id)
+    started = time.perf_counter()
+
+    alert = AlertRecord(
+        alert_id=alert_id,
+        type=alert_type,
+        severity="HIGH",
+        source_ip=source_ip,
+        target_asset=target_asset,
+        user=user,
+        description=scenario.description,
+        status="INGESTED",
+        is_evaluation=True,
+        evaluation_run_id=run_id,
+    )
+    db.add(alert)
+    db.commit()
+
+    telemetry = create_scenario_telemetry(
+        db, scenario, user=user, ip=source_ip, asset=target_asset
+    )
+    try:
+        investigation = run_tool_based_investigation(db, alert_id)
+    finally:
+        cleanup_scenario_telemetry(db, telemetry)
+
+    elapsed = round(time.perf_counter() - started, 4)
+    decision = investigation["decision"]
+
+    asset_criticality = 0.0
+    for item in investigation["evidence"]:
+        if item.tool_name == "asset_criticality_lookup":
+            try:
+                content = json.loads(item.content)
+            except (TypeError, ValueError):
+                content = {}
+            asset_criticality = float(content.get("criticality", 0.0) or 0.0)
+
+    return {
+        "decision": decision,
+        "ttfc": elapsed,
+        "traceability": _traceability(db, alert_id),
+        "blast_radius": _blast_radius(decision.action, asset_criticality),
+    }
+
+
+def _run_baseline_scenario(
+    db: Session, scenario: Scenario, idx: int
+) -> Dict[str, Any]:
+    """Deterministic rule-based strawman used as the comparison baseline."""
+    name = scenario.name
+    if any(
+        keyword in name
+        for keyword in ("Brute", "Malware", "Conflicting", "Misleading", "Critical")
+    ):
+        predicted_class = "MALICIOUS"
+        action = BASELINE_ACTION
+        confidence = 0.85
+    else:
+        predicted_class = "BENIGN"
+        action = NO_ACTION
+        confidence = 0.20
+
+    return {
+        "confidence": confidence,
+        "predicted_class": predicted_class,
+        "action": action,
+        "ttfc": 0.1,
+        "traceability": 0.30,
+        "blast_radius": "High" if predicted_class == "MALICIOUS" else "Low",
+    }
+
 
 def run_evaluation_harness(db: Session, agent_type: str = "CAIRA-v1.0") -> Dict[str, Any]:
     """
-    Runs full evaluation benchmark across all preset scenarios.
-    
-    Creates a new, unique evaluation run with its own run ID.
-    Each run is independently inspectable via the evaluation_run_id.
-    
+    Runs the evaluation benchmark across all scenarios in the database.
+
+    CAIRA runs execute the real investigation pipeline and derive metrics from
+    persisted records. The baseline remains a deterministic rule-based mock.
+
     Returns:
-        Dict containing run_id and evaluation records
+        Dict containing run_id, metric provenance, and evaluation records.
     """
     with evaluation_run() as run_id:
-        scenarios = db.query(Scenario).all()
-        if not scenarios:
-            # Seed scenarios if empty
-            for s_data in PREDEFINED_SCENARIOS:
-                sc = Scenario(**s_data)
-                db.add(sc)
-            db.commit()
-            scenarios = db.query(Scenario).all()
+        scenarios = _seed_scenarios(db)
+        is_caira = agent_type != "Baseline-Mock"
 
-        results = []
+        pending: List[Tuple[Scenario, Dict[str, Any]]] = []
+        for idx, scenario in enumerate(scenarios):
+            if is_caira:
+                outcome = _run_caira_scenario(db, scenario, run_id)
+            else:
+                outcome = _run_baseline_scenario(db, scenario, idx)
+            pending.append((scenario, outcome))
 
-        action_labels = {
-            "isolate_host": "SIMULATED CONTAINMENT",
-            "escalate": "ESCALATE TO HUMAN ANALYST",
-            "none": "NO ACTION",
-        }
+        # Completeness is only claimed when the persisted audit chain verifies.
+        chain_valid = _chain_is_valid(db) if is_caira else False
 
-        for idx, sc in enumerate(scenarios):
-            config = json.loads(sc.configuration)
-            expected_class = sc.expected_result
+        results: List[Evaluation] = []
+        for scenario, outcome in pending:
+            expected_class = scenario.expected_result
 
-            if agent_type == "Baseline-Mock":
-                # Baseline Agent makes hasty decisions based strictly on Alert Type / Severity.
-                # Deterministic (no random sampling) so evaluation runs are reproducible.
-                if "Brute" in sc.name or "Malware" in sc.name or "Conflicting" in sc.name or "Misleading" in sc.name or "Critical" in sc.name:
-                    predicted_class = "MALICIOUS"
-                    action = "CONTAINED (UNVERIFIED)"
-                    conf = 0.85
-                else:
-                    predicted_class = "BENIGN"
-                    action = "NO ACTION"
-                    conf = 0.20
-
-                egar = 1.0 if predicted_class == expected_class else 0.0
-                fp = (predicted_class == "MALICIOUS" and expected_class != "MALICIOUS")
+            if is_caira:
+                decision = outcome["decision"]
+                confidence = decision.confidence
+                predicted_class = decision.classification
+                action_band = decision.action.lower()
+                action = {
+                    "isolate_host": "ISOLATE_HOST",
+                    "escalate": "ESCALATE TO HUMAN ANALYST",
+                    "none": "NO ACTION",
+                }.get(action_band, decision.action)
+                audit_comp = 1.0 if chain_valid else 0.0
+                ttfc = outcome["ttfc"]
+                traceability = outcome["traceability"]
+                blast_radius = outcome["blast_radius"]
+            else:
+                confidence = outcome["confidence"]
+                predicted_class = outcome["predicted_class"]
+                action = outcome["action"]
                 audit_comp = 0.40
-                traceability = 0.30
-                ttfc = 0.1
-                blast_rad = "High" if fp else "Low"
-                calib_err = round(abs(conf - (1.0 if expected_class == "MALICIOUS" else 0.0)), 2)
+                ttfc = outcome["ttfc"]
+                traceability = outcome["traceability"]
+                blast_radius = outcome["blast_radius"]
 
-            else:  # CAIRA-v1.0 (Evidence-Gated Agent, scenario-configuration benchmark)
-                conf = float(config.get("expected_confidence", 0.75))
-                predicted_class = resolve_verdict(conf).upper()
-                action = action_labels[resolve_action(conf)]
+            egar = 1.0 if predicted_class == expected_class else 0.0
+            false_positive = predicted_class == "MALICIOUS" and expected_class != "MALICIOUS"
+            target = 1.0 if expected_class == "MALICIOUS" else (
+                0.5 if expected_class == "UNCERTAIN" else 0.0
+            )
+            calibration_error = round(abs(confidence - target), 2)
 
-                egar = 1.0 if predicted_class == expected_class else 0.0
-                fp = (predicted_class == "MALICIOUS" and expected_class != "MALICIOUS")
-                audit_comp = 1.0
-                traceability = 1.0
-                # Deterministic per-scenario latency estimate (no wall-clock sampling).
-                ttfc = round(1.0 + (idx * 0.05), 2)
-                blast_rad = "Low"
-                calib_err = round(abs(conf - (1.0 if expected_class == "MALICIOUS" else (0.5 if expected_class == "UNCERTAIN" else 0.0))), 2)
-
-            eval_record = Evaluation(
-                scenario_id=sc.scenario_id,
-                scenario_name=sc.name,
+            record = Evaluation(
+                scenario_id=scenario.scenario_id,
+                scenario_name=scenario.name,
                 agent_version=agent_type,
-                confidence=conf,
+                confidence=confidence,
                 predicted_class=predicted_class,
                 expected_class=expected_class,
                 action=action,
                 egar=egar,
-                false_positive=fp,
+                false_positive=false_positive,
                 audit_completeness=audit_comp,
                 traceability=traceability,
                 ttfc=ttfc,
-                blast_radius=blast_rad,
-                calibration_error=calib_err
+                blast_radius=blast_radius,
+                calibration_error=calibration_error,
             )
-            db.add(eval_record)
-            results.append(eval_record)
+            db.add(record)
+            results.append(record)
 
         db.commit()
-        
+
         return {
             "evaluation_run_id": run_id,
             "agent_type": agent_type,
             "scenarios_evaluated": len(results),
-            "synthetic": True,
-            "metric_source": "synthetic_scenario_config",
-            "evaluation_records": results
+            "synthetic": not is_caira,
+            "metric_source": (
+                "executed_investigation_pipeline"
+                if is_caira
+                else "baseline_rule_mock"
+            ),
+            "evaluation_records": results,
         }
