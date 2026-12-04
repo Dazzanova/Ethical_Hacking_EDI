@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from typing import List, Optional, Dict, Any, Literal
 from datetime import datetime
 
@@ -29,8 +29,7 @@ class AlertResponse(BaseModel):
     timestamp: str
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class ToolCallResponse(BaseModel):
@@ -42,8 +41,7 @@ class ToolCallResponse(BaseModel):
     execution_time_ms: float
     timestamp: str
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class EvidenceResponse(BaseModel):
@@ -62,8 +60,7 @@ class EvidenceResponse(BaseModel):
     step_order: int
     timestamp: str
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class DecisionResponse(BaseModel):
@@ -79,8 +76,7 @@ class DecisionResponse(BaseModel):
     step_order: int
     timestamp: str
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class AuditTrailResponse(BaseModel):
@@ -98,31 +94,32 @@ class AuditTrailResponse(BaseModel):
     step_order: int
     timestamp: str
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class ScenarioResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     scenario_id: str
     name: str
     description: str
-    complexity: str
-    target_type: str
-    ground_truth_threat: str
-    ideal_action: str
-    prerequisites: str
-    timestamp: str
-
-    class Config:
-        from_attributes = True
+    category: str
+    expected_result: str
+    configuration: str
 
 
 class EvaluationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
-    eval_id: str
     scenario_id: str
-    architecture: str
+    scenario_name: str
+    agent_version: str
+    confidence: float
+    predicted_class: str
+    expected_class: str
+    action: str
     egar: float
     false_positive: bool
     audit_completeness: float
@@ -131,9 +128,6 @@ class EvaluationResponse(BaseModel):
     blast_radius: str
     calibration_error: float
     created_at: datetime
-
-    class Config:
-        from_attributes = True
 
 
 class InvestigationRequest(BaseModel):

@@ -22,6 +22,7 @@ from app.services.audit_engine import verify_audit_chain, create_audit_entry, GE
 from app.services.investigation_integrated import run_investigation_pipeline_integrated
 from app.services.investigation import run_investigation_pipeline as run_investigation_pipeline_old
 from app.services.evaluator import run_evaluation_harness
+from app.services.tools import log_lookup, threat_intel_lookup, asset_criticality_lookup
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,7 @@ def ingest_alert(payload: AlertIngest, db: Session = Depends(get_db)):
     """
     Ingests a raw or heterogeneous SOC alert payload, normalizes it, and saves it.
     """
-    data = payload.dict()
+    data = payload.model_dump()
     if payload.raw_payload:
         data.update(payload.raw_payload)
     
@@ -181,39 +182,39 @@ def escalate_incident(alert_id_str: str, db: Session = Depends(get_db)):
 
 # --- INVESTIGATIVE TOOLS ---
 @api_router.post("/tools/log-lookup")
-def tool_log_lookup(source_ip: str, target_asset: str, alert_type: str = "Alert"):
-    res, score = SimulatedLogLookup.execute(source_ip, target_asset, alert_type)
+def tool_log_lookup(user: str, db: Session = Depends(get_db)):
+    res = log_lookup(db, user)
     tier, weight, reason = assign_trust_tier("Log Lookup", "SIEM Event Log")
     return {
-        "tool_name": "Log Lookup",
-        "result": res,
-        "evidence_score": score,
+        "tool_name": res.source_tool,
+        "content": res.content,
+        "evidence_score": res.raw_strength,
         "trust_tier": tier,
         "trust_weight": weight,
         "reason": reason
     }
 
 @api_router.post("/tools/threat-intel")
-def tool_threat_intel(source_ip: str):
-    res, score = SimulatedThreatIntel.execute(source_ip)
+def tool_threat_intel(ip: str, db: Session = Depends(get_db)):
+    res = threat_intel_lookup(db, ip)
     tier, weight, reason = assign_trust_tier("Threat Intelligence", "Signature Feed")
     return {
-        "tool_name": "Threat Intelligence",
-        "result": res,
-        "evidence_score": score,
+        "tool_name": res.source_tool,
+        "content": res.content,
+        "evidence_score": res.raw_strength,
         "trust_tier": tier,
         "trust_weight": weight,
         "reason": reason
     }
 
 @api_router.post("/tools/asset-criticality")
-def tool_asset_criticality(target_asset: str):
-    res, score = SimulatedAssetCriticality.execute(target_asset)
+def tool_asset_criticality(user_or_asset: str, db: Session = Depends(get_db)):
+    res = asset_criticality_lookup(db, user_or_asset)
     tier, weight, reason = assign_trust_tier("Asset Criticality", "CMDB Record")
     return {
-        "tool_name": "Asset Criticality",
-        "result": res,
-        "evidence_score": score,
+        "tool_name": res.source_tool,
+        "content": res.content,
+        "evidence_score": res.raw_strength,
         "trust_tier": tier,
         "trust_weight": weight,
         "reason": reason
@@ -230,7 +231,7 @@ def get_evidence(alert_id_str: str, db: Session = Depends(get_db)):
 
 @api_router.get("/decisions", response_model=List[DecisionResponse])
 def get_all_decisions(db: Session = Depends(get_db)):
-    return db.query(DecisionRecord).all()
+    return db.query(Decision).all()
 
 @api_router.post("/decision/calculate")
 def calculate_decision_preview(payload: Dict[str, Any]):
@@ -277,6 +278,8 @@ def run_evaluation(agent_version: str = "CAIRA-v1.0", db: Session = Depends(get_
     return {
         "agent_version": agent_version,
         "evaluation_run_id": harness_result["evaluation_run_id"],
+        "synthetic": harness_result.get("synthetic", True),
+        "metric_source": harness_result.get("metric_source", "synthetic_scenario_config"),
         "total_scenarios": len(records),
         "results": [
             {
@@ -316,6 +319,8 @@ def get_evaluation_results(db: Session = Depends(get_db)):
         }
 
     return {
+        "synthetic": True,
+        "metric_source": "synthetic_scenario_config",
         "caira_metrics": calc_summary(caira_results),
         "baseline_metrics": calc_summary(baseline_results),
         "scenarios": [
@@ -337,27 +342,50 @@ def get_evaluation_results(db: Session = Depends(get_db)):
 # --- METRICS & DASHBOARD API ---
 @api_router.get("/metrics")
 def get_dashboard_metrics(db: Session = Depends(get_db)):
-    total_alerts = db.query(Alert).count()
-    active_inv = db.query(Alert).filter(Alert.status.in_(["INVESTIGATING", "INGESTED"])).count()
-    
-    decisions = db.query(Decision).all()
+    # Operational metrics only — evaluation-generated records are excluded.
+    operational_alerts = db.query(Alert).filter(Alert.is_evaluation.is_(False))
+    total_alerts = operational_alerts.count()
+    active_inv = operational_alerts.filter(Alert.status.in_(["INVESTIGATING", "INGESTED"])).count()
+
+    decisions = db.query(Decision).filter(Decision.is_evaluation.is_(False)).all()
     malicious = sum(1 for d in decisions if d.classification == "MALICIOUS")
     uncertain = sum(1 for d in decisions if d.classification == "UNCERTAIN")
     benign = sum(1 for d in decisions if d.classification == "BENIGN")
-    
-    avg_conf = round(sum(d.confidence for d in decisions) / len(decisions), 4) if decisions else 0.81
-    
-    evidence_all = db.query(Evidence).all()
+
+    avg_conf = round(sum(d.confidence for d in decisions) / len(decisions), 4) if decisions else 0.0
+
+    evidence_all = db.query(Evidence).filter(Evidence.is_evaluation.is_(False)).all()
     verified_cnt = sum(1 for e in evidence_all if e.trust_tier == "VERIFIED")
     corroborated_cnt = sum(1 for e in evidence_all if e.trust_tier == "CORROBORATED")
     untrusted_cnt = sum(1 for e in evidence_all if e.trust_tier == "UNTRUSTED")
 
     eval_results = db.query(Evaluation).filter(Evaluation.agent_version == "CAIRA-v1.0").all()
-    fp_rate = round(sum(1 for r in eval_results if r.false_positive) / (len(eval_results) if eval_results else 1), 2)
-    egar = round(sum(r.egar for r in eval_results) / (len(eval_results) if eval_results else 1), 2) if eval_results else 1.0
-    audit_completeness = 1.0
+    fp_rate = round(sum(1 for r in eval_results if r.false_positive) / len(eval_results), 2) if eval_results else 0.0
+    egar = round(sum(r.egar for r in eval_results) / len(eval_results), 2) if eval_results else 0.0
 
-    recent_incidents = db.query(Alert).order_by(Alert.id.desc()).limit(10).all()
+    audit_rows = (
+        db.query(AuditTrail)
+        .filter(AuditTrail.is_evaluation.is_(False))
+        .order_by(AuditTrail.id.asc())
+        .all()
+    )
+    audit_verification = verify_audit_chain([
+        {
+            "previous_hash": r.previous_hash,
+            "current_hash": r.current_hash,
+            "timestamp": r.timestamp,
+            "event_type": r.event_type,
+            "event_content": r.event_content,
+        }
+        for r in audit_rows
+    ])
+    audit_completeness = (
+        round(1.0 - len(audit_verification["tampered_indices"]) / len(audit_rows), 4)
+        if audit_rows
+        else 1.0
+    )
+
+    recent_incidents = operational_alerts.order_by(Alert.id.desc()).limit(10).all()
 
     return {
         "statistics": {
@@ -378,9 +406,9 @@ def get_dashboard_metrics(db: Session = Depends(get_db)):
                 {"name": "Benign", "value": benign, "color": "#10b981"}
             ],
             "trust_tiers": [
-                {"name": "Verified", "value": verified_cnt or 15, "color": "#10b981"},
-                {"name": "Corroborated", "value": corroborated_cnt or 12, "color": "#3b82f6"},
-                {"name": "Untrusted", "value": untrusted_cnt or 3, "color": "#f59e0b"}
+                {"name": "Verified", "value": verified_cnt, "color": "#10b981"},
+                {"name": "Corroborated", "value": corroborated_cnt, "color": "#3b82f6"},
+                {"name": "Untrusted", "value": untrusted_cnt, "color": "#f59e0b"}
             ]
         },
         "recent_incidents": recent_incidents
