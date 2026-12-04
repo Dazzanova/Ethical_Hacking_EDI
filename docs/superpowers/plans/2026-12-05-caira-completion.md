@@ -25,11 +25,11 @@
 
 ## Phase 2 — Calibrated, conflict-aware confidence
 
-- [ ] Evidence model with provenance: source id, independence group, timestamp, reliability.
-- [ ] Corroboration rule: N independent agreeing sources raise trust; same-source duplicates do not.
-- [ ] Conflict detection: contradictory strong evidence yields a conflict score and caps confidence.
-- [ ] Reliability report: Brier score / ECE / reliability bins over labelled outcomes.
-- [ ] Single threshold policy config consumed by decision engine, prompt, evaluator, and UI.
+- [x] Evidence model with provenance: source id, independence group, timestamp, reliability.
+- [x] Corroboration rule: N independent agreeing sources raise trust; same-source duplicates do not.
+- [x] Conflict detection: contradictory strong evidence yields a conflict score and caps confidence.
+- [x] Reliability report: Brier score / ECE / reliability bins over labelled outcomes.
+- [x] Single threshold policy config consumed by decision engine, prompt, evaluator, and UI.
 
 **Acceptance:** conflicting-evidence scenario produces a lower confidence than an equally strong agreeing scenario; calibration report is generated from stored decisions and expected labels.
 
