@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   backend:
     build:
@@ -8,7 +6,11 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - DATABASE_URL=postgresql://caira_user:caira_password@db:5432/caira_db
+      - DATABASE_URL=postgresql+psycopg://caira_user:caira_password@db:5432/caira_db
+      - OPENAI_COMPAT_API_KEY=${OPENAI_COMPAT_API_KEY:-}
+      - CAIRA_API_KEY=${CAIRA_API_KEY:-}
+      - CAIRA_ALLOWED_ORIGINS=http://localhost:3000
+      - CAIRA_SEED_DEMO_DATA=true
     depends_on:
       - db
 
@@ -16,10 +18,13 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL=http://localhost:8000/api
+        NEXT_PUBLIC_CAIRA_API_KEY=${CAIRA_API_KEY:-}
     ports:
       - "3000:3000"
-    environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:8000/api
+    depends_on:
+      - backend
 
   db:
     image: postgres:15-alpine
