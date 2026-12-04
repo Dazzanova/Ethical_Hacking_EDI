@@ -54,6 +54,30 @@ def compute_hash(previous_hash: str, timestamp: str, event_type: str, event_cont
     return hashlib.sha256(payload).hexdigest()
 
 
+def _acquire_sqlite_write_lock(db: Session) -> None:
+    """
+    Begin an IMMEDIATE transaction on SQLite so concurrent writers serialize
+    before reading the chain head.
+
+    Without this, two connections can both read the same ``previous_hash``
+    under a deferred transaction and fork the chain. ``BEGIN IMMEDIATE``
+    acquires the database write lock up front; the second writer blocks until
+    the first commits. No-op on other dialects (which use SELECT ... FOR UPDATE)
+    and when the session already has an open write transaction.
+    """
+    try:
+        bind = db.get_bind()
+        if bind is None or bind.dialect.name != "sqlite":
+            return
+        raw_connection = db.connection().connection.dbapi_connection
+        if not getattr(raw_connection, "in_transaction", False):
+            db.execute(text("BEGIN IMMEDIATE"))
+    except Exception:
+        # Fall back to the existing transactional behaviour; the caller's
+        # transaction/rollback semantics remain authoritative.
+        pass
+
+
 def append_audit_record(
     db: Session,
     alert_id: str,
@@ -115,9 +139,12 @@ def append_audit_record(
         evidence_ids = []
     
     try:
+        # Step 0: On SQLite, take the write lock before reading the chain head.
+        _acquire_sqlite_write_lock(db)
+
         # Step 1: SELECT latest audit record
         # On PostgreSQL: with_for_update() acquires ROW SHARE lock
-        # On SQLite: Acquires implicit READ lock (write serialization via WAL)
+        # On SQLite: acquires the write lock taken above
         latest_audit = db.query(AuditTrailRow).with_for_update().order_by(
             desc(AuditTrailRow.id)
         ).first()
