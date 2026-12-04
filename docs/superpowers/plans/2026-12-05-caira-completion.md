@@ -35,10 +35,10 @@
 
 ## Phase 3 — Event-sourced investigation audit
 
-- [ ] Emit one hash-chained event per step: ALERT_INGESTED, NORMALIZED, TOOL_CALL, EVIDENCE_RECORDED, CONFIDENCE_COMPUTED, DECISION_FINALIZED, ACTION_SIMULATED.
-- [ ] Actor identity on every event (agent vs analyst vs system).
-- [ ] Traceability and completeness metrics read these events, not constants.
-- [ ] UI pipeline renders persisted events.
+- [x] Emit one hash-chained event per step: ALERT_INGESTED, NORMALIZED, TOOL_CALL, EVIDENCE_RECORDED, CONFIDENCE_COMPUTED, DECISION_FINALIZED, ACTION_SIMULATED.
+- [x] Actor identity on every event (agent vs analyst vs system).
+- [x] Traceability and completeness metrics read these events, not constants.
+- [x] UI pipeline renders persisted events.
 
 **Acceptance:** an investigation can be fully reconstructed from audit rows alone; deleting/altering any row fails chain verification.
 
