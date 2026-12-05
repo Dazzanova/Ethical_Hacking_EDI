@@ -346,11 +346,27 @@ def execute_tool(state: AgentState) -> dict:
                 }
             # Retry after brief pause (handled by langchain internally)
 
+    content = (
+        result.get("content", {})
+        if isinstance(result.get("content"), dict)
+        else {"data": str(result.get("content", ""))}
+    )
+    # Preserve the provenance the tools emitted. Dropping these fields made the
+    # LLM path silently use default reliability/weights and diverge from the
+    # deterministic evidence model.
     evidence_item = EvidenceItem(
         source_tool=tool_name,
         trust_tier=result.get("trust_tier", "corroborated"),
-        content=result.get("content", {}) if isinstance(result.get("content"), dict) else {"data": str(result.get("content", ""))},
+        content=content,
         raw_strength=float(result.get("raw_strength", 0.0)),
+        source_id=result.get("source_id") or content.get("source_id"),
+        independence_group=result.get("independence_group")
+        or content.get("independence_group"),
+        reliability=float(
+            result.get("reliability", content.get("reliability", 1.0)) or 1.0
+        ),
+        signal=result.get("signal") or content.get("signal"),
+        observed_at=result.get("observed_at") or content.get("observed_at"),
     )
     evidence_item.evidence_id = f"EV-{uuid4().hex[:6].upper()}"
 
@@ -494,6 +510,9 @@ def run_agent_investigation(db, alert_id_str: str):
         source_ip=alert_record.source_ip,
         target_user=alert_record.target_asset,
         timestamp=str(alert_record.timestamp),
+        user=alert_record.user,
+        target_asset=alert_record.target_asset,
+        description=alert_record.description,
     )
 
     initial_state = {

@@ -166,6 +166,12 @@ class Alert(BaseModel):
     source_ip: str
     target_user: str
     timestamp: str
+    # Optional fields carried into the agent prompt and guardrail screening.
+    # ``target_user`` is retained for backward compatibility; ``user`` is the
+    # account the endpoint tools actually query.
+    user: Optional[str] = None
+    target_asset: Optional[str] = None
+    description: Optional[str] = None
 
 
 class EvidenceItem(BaseModel):
