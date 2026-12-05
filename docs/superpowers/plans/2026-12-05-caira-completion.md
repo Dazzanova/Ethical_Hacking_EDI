@@ -62,10 +62,10 @@
 
 ## Phase 6 — Guardrails, scenario engine, identity
 
-- [ ] Treat alert/tool content as data (delimited prompt sections, injection detection).
-- [ ] Structured decision validation, token/cost budget, retry/fallback model.
-- [ ] Scenario schema + generator that produces runnable fixtures and adversarial perturbations.
-- [ ] Users, roles (analyst / Tier-2 / admin), actor stamping, per-action permissions.
+- [x] Treat alert/tool content as data (delimited prompt sections, injection detection).
+- [x] Structured decision validation, token/cost budget, retry/fallback model.
+- [x] Scenario schema + generator that produces runnable fixtures and adversarial perturbations.
+- [x] Users, roles (analyst / Tier-2 / admin), actor stamping, per-action permissions.
 
 **Acceptance:** injection attempt in alert fields cannot alter the decision contract; generated scenarios execute and are scored.
 
