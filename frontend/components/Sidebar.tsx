@@ -23,6 +23,7 @@ const NAV_GROUPS = [
     items: [
       { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
       { name: "Alert Ingestion", href: "/alerts", icon: ShieldAlert },
+      { name: "Incidents", href: "/incidents", icon: Layers },
       { name: "Evidence Explorer", href: "/evidence", icon: Layers },
       { name: "Agent Reasoning", href: "/reasoning", icon: BrainCircuit },
       { name: "Decision Center", href: "/decisions", icon: SlidersHorizontal },

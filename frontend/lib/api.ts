@@ -128,6 +128,28 @@ export async function runEvaluationHarness(agentVersion: string = "CAIRA-v1.0") 
   return res.json();
 }
 
+export async function fetchIncidents() {
+  const res = await apiFetch(`${API_BASE}/incidents`, { cache: "no-store" });
+  return res.json();
+}
+
+export async function fetchIncidentDetail(incidentId: string) {
+  const res = await apiFetch(`${API_BASE}/incidents/${encodeURIComponent(incidentId)}`, { cache: "no-store" });
+  return res.json();
+}
+
+export async function simulateIncidentAction(
+  alertId: string,
+  payload: { action: string; idempotency_key: string; approved_by?: string },
+) {
+  const res = await apiFetch(`${API_BASE}/incidents/${encodeURIComponent(alertId)}/actions/simulate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
 export async function fetchTier2Queue() {
   const res = await apiFetch(`${API_BASE}/tier2/queue`, { cache: "no-store" });
   return res.json();
