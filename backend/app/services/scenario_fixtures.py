@@ -5,11 +5,16 @@ Each scenario declares an ``evidence_manipulation`` profile. This module turns
 that profile into rows in the real telemetry tables (log_entries,
 threat_intel_records, asset_records) so the evaluation runs the actual tool
 implementations instead of inventing confidence values.
+
+The demo seed also writes telemetry rows, and the tools read the first matching
+row for an IP or asset. To keep a scenario authoritative, an existing row is
+updated for the duration of the investigation and restored during cleanup
+rather than shadowed by the seeded value.
 """
 
 import json
-from dataclasses import dataclass
-from typing import List
+from dataclasses import dataclass, field
+from typing import Any, List, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -26,6 +31,15 @@ class TelemetryPlan:
     intel_confidence: float
     asset_criticality: float
     asset_role: str
+
+
+@dataclass
+class ScenarioTelemetry:
+    """Rows created by a fixture plus prior values it temporarily overwrote."""
+
+    created: List[Any] = field(default_factory=list)
+    restore: List[Tuple[Any, dict]] = field(default_factory=list)
+    deleted_intel: List[dict] = field(default_factory=list)
 
 
 def plan_for_config(config: dict) -> TelemetryPlan:
@@ -57,30 +71,62 @@ def plan_for_scenario(scenario: Scenario) -> TelemetryPlan:
     return plan_for_config(json.loads(scenario.configuration or "{}"))
 
 
-def create_scenario_telemetry(
-    db: Session, scenario: Scenario, user: str, ip: str, asset: str
-) -> List[object]:
-    """Create the telemetry rows a scenario needs. Returns them for cleanup."""
-    plan = plan_for_scenario(scenario)
-    created: List[object] = []
+def _apply_intel(
+    db: Session, telemetry: ScenarioTelemetry, ip: str, plan: TelemetryPlan
+) -> None:
+    existing = db.query(ThreatIntelRecord).filter(ThreatIntelRecord.ip == ip).first()
 
-    for _ in range(plan.suspicious_events):
-        entry = LogEntry(user=user, event="failed_auth")
-        db.add(entry)
-        created.append(entry)
+    if not plan.intel_present:
+        # "No intel" must mean the tool sees nothing, even when the demo seed
+        # already inserted a record for this IP.
+        if existing is not None:
+            telemetry.deleted_intel.append(
+                {
+                    "ip": existing.ip,
+                    "malicious": existing.malicious,
+                    "confidence": existing.confidence,
+                }
+            )
+            db.delete(existing)
+        return
 
-    benign = LogEntry(user=user, event="login_success")
-    db.add(benign)
-    created.append(benign)
-
-    if plan.intel_present:
-        intel = ThreatIntelRecord(
-            ip=ip,
-            malicious=plan.intel_malicious,
-            confidence=plan.intel_confidence,
+    if existing is not None:
+        telemetry.restore.append(
+            (
+                existing,
+                {
+                    "malicious": existing.malicious,
+                    "confidence": existing.confidence,
+                },
+            )
         )
-        db.add(intel)
-        created.append(intel)
+        existing.malicious = plan.intel_malicious
+        existing.confidence = plan.intel_confidence
+        return
+
+    intel = ThreatIntelRecord(
+        ip=ip,
+        malicious=plan.intel_malicious,
+        confidence=plan.intel_confidence,
+    )
+    db.add(intel)
+    telemetry.created.append(intel)
+
+
+def _apply_asset(
+    db: Session, telemetry: ScenarioTelemetry, asset: str, plan: TelemetryPlan
+) -> None:
+    existing = db.query(AssetRecord).filter(AssetRecord.user_or_asset == asset).first()
+    if existing is not None:
+        telemetry.restore.append(
+            (
+                existing,
+                {"role": existing.role, "criticality": existing.criticality},
+            )
+        )
+        existing.role = plan.asset_role
+        existing.criticality = plan.asset_criticality
+        return
 
     asset_record = AssetRecord(
         user_or_asset=asset,
@@ -88,14 +134,43 @@ def create_scenario_telemetry(
         criticality=plan.asset_criticality,
     )
     db.add(asset_record)
-    created.append(asset_record)
+    telemetry.created.append(asset_record)
+
+
+def create_scenario_telemetry(
+    db: Session, scenario: Scenario, user: str, ip: str, asset: str
+) -> ScenarioTelemetry:
+    """Create or override the telemetry a scenario needs, remembering prior state."""
+    plan = plan_for_scenario(scenario)
+    telemetry = ScenarioTelemetry()
+
+    for _ in range(plan.suspicious_events):
+        entry = LogEntry(user=user, event="failed_auth")
+        db.add(entry)
+        telemetry.created.append(entry)
+
+    benign = LogEntry(user=user, event="login_success")
+    db.add(benign)
+    telemetry.created.append(benign)
+
+    if plan.intel_present:
+        _apply_intel(db, telemetry, ip, plan)
+    else:
+        _apply_intel(db, telemetry, ip, plan)
+    _apply_asset(db, telemetry, asset, plan)
 
     db.commit()
-    return created
+    return telemetry
 
 
-def cleanup_scenario_telemetry(db: Session, created: List[object]) -> None:
-    """Remove fixture rows after the investigation has consumed them."""
-    for obj in created:
+def cleanup_scenario_telemetry(db: Session, telemetry: ScenarioTelemetry) -> None:
+    """Restore overwritten rows and remove fixture rows after the investigation."""
+    for obj, values in telemetry.restore:
+        for name, value in values.items():
+            setattr(obj, name, value)
+    for obj in telemetry.created:
         db.delete(obj)
+    db.flush()
+    for intel in telemetry.deleted_intel:
+        db.add(ThreatIntelRecord(**intel))
     db.commit()

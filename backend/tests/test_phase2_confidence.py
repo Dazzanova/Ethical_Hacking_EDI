@@ -136,6 +136,52 @@ def test_tools_carry_provenance(test_db):
     assert log_evidence.content["source_id"].startswith("endpoint_logs:")
 
 
+def test_evaluation_is_not_shadowed_by_demo_seed(test_db):
+    """Scenario fixtures must override seeded telemetry, not lose to it.
+
+    The app seeds demo alerts on startup, and the tools read the first row for
+    an IP or asset. Without the fixture override, SCN-003's benign threat intel
+    is masked by the seeded malicious record and the scenario is misclassified.
+    """
+    from app.services.seeder import seed_database
+
+    seed_database(test_db)
+    missing_ip = "10.0.4.12"
+    before_missing = (
+        test_db.query(ThreatIntelRecord)
+        .filter(ThreatIntelRecord.ip == missing_ip)
+        .first()
+    )
+    assert before_missing is not None
+
+    results = run_evaluation_harness(test_db, agent_type="CAIRA-v1.0")
+    by_id = {row.scenario_id: row for row in results["evaluation_records"]}
+
+    assert by_id["SCN-002"].predicted_class == "UNCERTAIN"
+    assert by_id["SCN-003"].predicted_class == "UNCERTAIN"
+    assert by_id["SCN-005"].predicted_class == "UNCERTAIN"
+    assert by_id["SCN-008"].predicted_class == "UNCERTAIN"
+    assert all(row.egar == 1.0 for row in results["evaluation_records"])
+
+    # The seeded record is restored after the fixture is cleaned up.
+    restored = (
+        test_db.query(ThreatIntelRecord)
+        .filter(ThreatIntelRecord.ip == "192.168.10.15")
+        .first()
+    )
+    assert restored.malicious is True
+    assert restored.confidence == 0.8
+
+    restored_missing = (
+        test_db.query(ThreatIntelRecord)
+        .filter(ThreatIntelRecord.ip == missing_ip)
+        .first()
+    )
+    assert restored_missing is not None
+    assert restored_missing.malicious == before_missing.malicious
+    assert restored_missing.confidence == before_missing.confidence
+
+
 def test_evaluation_records_capture_conflict(test_db):
     results = run_evaluation_harness(test_db, agent_type="CAIRA-v1.0")
     run_id = results["evaluation_run_id"]
