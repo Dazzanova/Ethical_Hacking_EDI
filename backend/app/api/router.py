@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.domain import (
     Alert, ToolCall, Evidence, Decision, AuditTrail, Scenario, Evaluation,
-    AssetRecord, Incident,
+    AssetRecord, Incident, ActionExecution,
 )
 from app.schemas.schemas import (
     AlertIngest, AlertResponse, ToolCallResponse, EvidenceResponse,
@@ -35,6 +35,10 @@ from app.services.feedback import (
     tier2_queue,
 )
 from app.services.tools import log_lookup, threat_intel_lookup, asset_criticality_lookup
+from app.services.containment.registry import (
+    ADAPTER_NAMES,
+    configured_adapter_name,
+)
 from app.services.incidents import (
     correlate_alert,
     incident_alerts,
@@ -212,6 +216,51 @@ def execute_incident_action(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@api_router.get("/actions/adapters")
+def get_action_adapters(db: Session = Depends(get_db)):
+    """Configured containment adapter and its safety posture."""
+    configured = configured_adapter_name()
+    return {
+        "configured": configured,
+        "available": list(ADAPTER_NAMES),
+        "known": configured in ADAPTER_NAMES,
+        "real_actions_enabled": os.getenv("CAIRA_ALLOW_REAL_ACTIONS", "false").lower()
+        == "true",
+        "webhook_configured": bool(
+            os.getenv("CAIRA_WEBHOOK_URL") and os.getenv("CAIRA_WEBHOOK_SECRET")
+        ),
+        "executions": db.query(ActionExecution).count(),
+    }
+
+
+@api_router.get("/actions/executions")
+def get_action_executions(limit: int = 50, db: Session = Depends(get_db)):
+    rows = (
+        db.query(ActionExecution)
+        .order_by(ActionExecution.id.desc())
+        .limit(max(1, min(limit, 200)))
+        .all()
+    )
+    return [
+        {
+            "execution_id": row.execution_id,
+            "alert_id": row.alert_id,
+            "action": row.action,
+            "mode": row.mode,
+            "status": row.status,
+            "target": row.target,
+            "adapter": row.adapter,
+            "adapter_reference": row.adapter_reference,
+            "error": row.error,
+            "blast_radius": row.blast_radius,
+            "reversible": row.reversible,
+            "approved_by": row.approved_by,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+        for row in rows
+    ]
 
 
 # --- INVESTIGATION PIPELINE ---

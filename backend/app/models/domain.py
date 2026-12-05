@@ -169,6 +169,10 @@ class ActionExecution(Base):
     status = Column(String, nullable=False)
     blast_radius = Column(String, nullable=False)
     reversible = Column(Boolean, default=True)
+    target = Column(String, nullable=True)
+    adapter = Column(String, nullable=True)
+    adapter_reference = Column(String, nullable=True)
+    error = Column(Text, nullable=True)
     approved_by = Column(String, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 

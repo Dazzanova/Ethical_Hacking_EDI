@@ -180,13 +180,14 @@ def test_api_enforces_roles_and_stamps_actor(test_db, monkeypatch):
         assert denied.status_code == 403
 
         monkeypatch.setenv("CAIRA_ALLOW_REAL_ACTIONS", "true")
+        monkeypatch.setenv("CAIRA_ACTION_ADAPTER", "dry_run")
         allowed = client.post(
             "/api/incidents/ALT-RBAC-1/actions/execute",
             json={"action": "MONITOR", "idempotency_key": "rbac-exec-ok"},
             headers={"X-Actor": "root@example.com", "X-Role": "admin"},
         )
         assert allowed.status_code == 200
-        assert allowed.json()["status"] == "EXECUTED"
+        assert allowed.json()["status"] == "DRY_RUN"
 
         # Scenario creation is admin-only.
         forbidden = client.post(
