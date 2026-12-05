@@ -3,7 +3,9 @@
 import { useEffect, useState } from "react";
 import { UserCheck, CheckCircle2, RefreshCw, AlertTriangle } from "lucide-react";
 import {
+  activatePolicyVersion,
   claimTier2Alert,
+  fetchPolicyVersions,
   fetchTier2Queue,
   recalibratePolicy,
   resolveTier2Alert,
@@ -30,6 +32,19 @@ interface RecalibrationResult {
   proposed: { uncertain_threshold: number; malicious_threshold: number };
   applied: boolean;
   reason: string;
+  policy_version?: string;
+}
+
+interface PolicyVersion {
+  version: string;
+  uncertain_threshold: number;
+  malicious_threshold: number;
+  samples: number;
+  before_accuracy: number;
+  after_accuracy: number;
+  applied: boolean;
+  created_by: string;
+  created_at: string | null;
 }
 
 export default function Tier2Page() {
@@ -41,6 +56,16 @@ export default function Tier2Page() {
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
   const [recalibration, setRecalibration] = useState<RecalibrationResult | null>(null);
+  const [versions, setVersions] = useState<PolicyVersion[]>([]);
+
+  const refreshVersions = async () => {
+    try {
+      const data = await fetchPolicyVersions();
+      setVersions(data?.versions || []);
+    } catch (err) {
+      console.error("Failed to load policy versions:", err);
+    }
+  };
 
   const load = async () => {
     try {
@@ -63,6 +88,21 @@ export default function Tier2Page() {
         console.error("Failed to load Tier-2 queue:", err);
       } finally {
         if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await fetchPolicyVersions();
+        if (!cancelled) setVersions(data?.versions || []);
+      } catch (err) {
+        console.error("Failed to load policy versions:", err);
       }
     })();
     return () => {
@@ -106,8 +146,19 @@ export default function Tier2Page() {
           ? "No resolved feedback yet."
           : `Recalibration ${apply ? "applied" : "proposed"}: accuracy ${(result.before.accuracy * 100).toFixed(0)}% → ${(result.after.accuracy * 100).toFixed(0)}%.`,
       );
+      if (apply) await refreshVersions();
     } catch (err) {
       setMessage(`Recalibration failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    }
+  };
+
+  const handleActivateVersion = async (version: string) => {
+    try {
+      await activatePolicyVersion(version, analyst);
+      setMessage(`Activated policy ${version}.`);
+      await refreshVersions();
+    } catch (err) {
+      setMessage(`Activation failed: ${err instanceof Error ? err.message : "unknown error"}`);
     }
   };
 
@@ -164,6 +215,46 @@ export default function Tier2Page() {
           accuracy {(recalibration.before.accuracy * 100).toFixed(0)}% → {(recalibration.after.accuracy * 100).toFixed(0)}%
           · uncertain {recalibration.proposed.uncertain_threshold.toFixed(2)} / malicious {recalibration.proposed.malicious_threshold.toFixed(2)}
           {recalibration.applied ? " · applied" : ""}
+        </div>
+      )}
+
+      {versions.length > 0 && (
+        <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, overflow: "hidden" }}>
+          <div style={{ padding: "10px 14px", borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-elevated)", fontSize: 10, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.06em" }}>
+            Persisted policy versions
+          </div>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
+            <thead>
+              <tr style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                {["Version", "Thresholds", "Labels", "Accuracy", "Applied", "Created By", ""].map((heading) => (
+                  <th key={heading} style={{ padding: "7px 14px", textAlign: "left", fontSize: 9, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase" }}>
+                    {heading}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {versions.map((item) => (
+                <tr key={item.version} style={{ borderBottom: "1px solid var(--bg-surface)" }}>
+                  <td style={{ padding: "7px 14px", fontFamily: "monospace", color: "var(--accent-blue)" }}>{item.version}</td>
+                  <td style={{ padding: "7px 14px", fontFamily: "monospace", color: "var(--text-secondary)" }}>
+                    {item.uncertain_threshold.toFixed(2)} / {item.malicious_threshold.toFixed(2)}
+                  </td>
+                  <td style={{ padding: "7px 14px", color: "var(--text-muted)" }}>{item.samples}</td>
+                  <td style={{ padding: "7px 14px", color: "#34d399" }}>{(item.after_accuracy * 100).toFixed(0)}%</td>
+                  <td style={{ padding: "7px 14px", color: item.applied ? "#34d399" : "var(--text-muted)" }}>{item.applied ? "ACTIVE" : "—"}</td>
+                  <td style={{ padding: "7px 14px", color: "var(--text-muted)" }}>{item.created_by}</td>
+                  <td style={{ padding: "7px 14px" }}>
+                    {!item.applied && (
+                      <button className="btn-secondary" style={{ fontSize: 10 }} onClick={() => handleActivateVersion(item.version)}>
+                        Activate
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
 

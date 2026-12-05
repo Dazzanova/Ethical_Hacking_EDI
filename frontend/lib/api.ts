@@ -155,10 +155,14 @@ export async function fetchTier2Queue() {
   return res.json();
 }
 
-export async function claimTier2Alert(alertId: string, analyst: string) {
+export async function claimTier2Alert(
+  alertId: string,
+  analyst: string,
+  role: string = "tier2",
+) {
   const res = await apiFetch(`${API_BASE}/tier2/${encodeURIComponent(alertId)}/claim`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Actor": analyst, "X-Role": role },
     body: JSON.stringify({ analyst }),
   });
   return res.json();
@@ -167,10 +171,15 @@ export async function claimTier2Alert(alertId: string, analyst: string) {
 export async function resolveTier2Alert(
   alertId: string,
   payload: { analyst: string; verdict: string; rationale: string },
+  role: string = "tier2",
 ) {
   const res = await apiFetch(`${API_BASE}/tier2/${encodeURIComponent(alertId)}/resolve`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "X-Actor": payload.analyst,
+      "X-Role": role,
+    },
     body: JSON.stringify(payload),
   });
   return res.json();
@@ -181,10 +190,35 @@ export async function fetchFeedback() {
   return res.json();
 }
 
-export async function recalibratePolicy(apply: boolean = false) {
+export async function recalibratePolicy(
+  apply: boolean = false,
+  actor: string = "root@caira.local",
+  role: string = "admin",
+) {
   const res = await apiFetch(`${API_BASE}/feedback/recalibrate?apply=${apply ? "true" : "false"}`, {
     method: "POST",
+    headers: { "X-Actor": actor, "X-Role": role },
   });
+  return res.json();
+}
+
+export async function fetchPolicyVersions() {
+  const res = await apiFetch(`${API_BASE}/evaluation/policy/versions`, { cache: "no-store" });
+  return res.json();
+}
+
+export async function activatePolicyVersion(
+  version: string,
+  actor: string = "root@caira.local",
+  role: string = "admin",
+) {
+  const res = await apiFetch(
+    `${API_BASE}/evaluation/policy/versions/${encodeURIComponent(version)}/activate`,
+    {
+      method: "POST",
+      headers: { "X-Actor": actor, "X-Role": role },
+    },
+  );
   return res.json();
 }
 
