@@ -134,6 +134,11 @@ npm run build
 
 ---
 
+## Documentation
+
+- [`docs/evaluation-results.md`](docs/evaluation-results.md) — reproducible benchmark table, calibration, and limitations.
+- [`docs/production-readiness.md`](docs/production-readiness.md) — deployment contract, safety invariants, threat model, and operations.
+
 ## LLM Provider Configuration
 
 CAIRA supports multiple LLM providers via `backend/config.yaml`. The active provider is set with `agent.provider`:
