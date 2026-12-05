@@ -71,10 +71,10 @@
 
 ## Phase 7 — Production readiness
 
-- [ ] Alembic migrations; no `create_all` in production path.
-- [ ] Health/readiness endpoints, structured logs, per-investigation metrics/tracing.
-- [ ] Retention/PII policy, encryption at rest, secret management.
-- [ ] Postgres integration tests; SQLite remains dev-only.
-- [ ] Threat model, safety invariants, evaluation protocol, limitations in docs.
+- [x] Alembic migrations; no `create_all` in production path.
+- [x] Health/readiness endpoints, structured logs, per-investigation metrics/tracing.
+- [x] Retention/PII policy, encryption at rest, secret management.
+- [x] Postgres integration tests; SQLite remains dev-only.
+- [x] Threat model, safety invariants, evaluation protocol, limitations in docs.
 
 **Acceptance:** deployable with migrations, observable per investigation, documented safety guarantees.
