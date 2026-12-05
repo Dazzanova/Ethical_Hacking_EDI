@@ -97,6 +97,12 @@ class AuditTrailResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ActionRequest(BaseModel):
+    action: str
+    idempotency_key: str
+    approved_by: Optional[str] = None
+
+
 class FeedbackClaim(BaseModel):
     analyst: str
 

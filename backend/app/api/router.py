@@ -8,11 +8,14 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models.domain import Alert, ToolCall, Evidence, Decision, AuditTrail, Scenario, Evaluation
+from app.models.domain import (
+    Alert, ToolCall, Evidence, Decision, AuditTrail, Scenario, Evaluation,
+    AssetRecord, Incident,
+)
 from app.schemas.schemas import (
     AlertIngest, AlertResponse, ToolCallResponse, EvidenceResponse,
     DecisionResponse, AuditTrailResponse, ScenarioResponse, EvaluationResponse,
-    InvestigationRequest, FeedbackClaim, FeedbackResolve
+    InvestigationRequest, FeedbackClaim, FeedbackResolve, ActionRequest
 )
 from app.services.normalizer import normalize_alert
 from app.services.trust_engine import assign_trust_tier
@@ -32,6 +35,15 @@ from app.services.feedback import (
     tier2_queue,
 )
 from app.services.tools import log_lookup, threat_intel_lookup, asset_criticality_lookup
+from app.services.incidents import (
+    correlate_alert,
+    incident_alerts,
+    list_incidents,
+)
+from app.services.action_policy import (
+    execute_action,
+    simulate_decision_action,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +70,10 @@ def ingest_alert(payload: AlertIngest, db: Session = Depends(get_db)):
     db.add(alert)
     db.commit()
     db.refresh(alert)
+    try:
+        correlate_alert(db, alert)
+    except Exception:
+        logger.exception("Incident correlation failed for %s", alert.alert_id)
     return alert
 
 @api_router.get("/alerts", response_model=List[AlertResponse])
@@ -81,6 +97,98 @@ def get_alert_detail(alert_id_str: str, db: Session = Depends(get_db)):
     if not alert:
         raise HTTPException(status_code=404, detail="Alert not found")
     return alert
+
+# --- INCIDENTS, CORRELATION, AND GATED ACTIONS ---
+def _incident_dict(incident: Incident) -> dict:
+    return {
+        "incident_id": incident.incident_id,
+        "title": incident.title,
+        "entity_key": incident.entity_key,
+        "severity": incident.severity,
+        "status": incident.status,
+        "first_seen": incident.first_seen,
+        "last_seen": incident.last_seen,
+        "alert_count": incident.alert_count,
+    }
+
+
+def _asset_criticality(db: Session, alert: Alert) -> float:
+    record = (
+        db.query(AssetRecord)
+        .filter(AssetRecord.user_or_asset == alert.target_asset)
+        .first()
+    )
+    return float(record.criticality) if record else 0.5
+
+
+def _latest_confidence(db: Session, alert_id: str) -> float:
+    decision = (
+        db.query(Decision)
+        .filter(Decision.alert_id == alert_id)
+        .order_by(Decision.id.desc())
+        .first()
+    )
+    return float(decision.confidence) if decision else 0.0
+
+
+@api_router.get("/incidents")
+def get_incidents(db: Session = Depends(get_db)):
+    return [_incident_dict(incident) for incident in list_incidents(db)]
+
+
+@api_router.get("/incidents/{incident_id}")
+def get_incident_detail(incident_id: str, db: Session = Depends(get_db)):
+    incident = (
+        db.query(Incident).filter(Incident.incident_id == incident_id).first()
+    )
+    if not incident:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    detail = _incident_dict(incident)
+    detail["alert_ids"] = incident_alerts(db, incident_id)
+    return detail
+
+
+@api_router.post("/incidents/{alert_id_str}/actions/simulate")
+def simulate_incident_action(
+    alert_id_str: str, payload: ActionRequest, db: Session = Depends(get_db)
+):
+    alert = db.query(Alert).filter(Alert.alert_id == alert_id_str).first()
+    if not alert:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    try:
+        return simulate_decision_action(
+            db,
+            alert_id=alert_id_str,
+            action=payload.action,
+            confidence=_latest_confidence(db, alert_id_str),
+            idempotency_key=payload.idempotency_key,
+            asset_criticality=_asset_criticality(db, alert),
+            approved_by=payload.approved_by,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@api_router.post("/incidents/{alert_id_str}/actions/execute")
+def execute_incident_action(
+    alert_id_str: str, payload: ActionRequest, db: Session = Depends(get_db)
+):
+    alert = db.query(Alert).filter(Alert.alert_id == alert_id_str).first()
+    if not alert:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    try:
+        return execute_action(
+            db,
+            alert_id=alert_id_str,
+            action=payload.action,
+            confidence=_latest_confidence(db, alert_id_str),
+            idempotency_key=payload.idempotency_key,
+            asset_criticality=_asset_criticality(db, alert),
+            approved_by=payload.approved_by,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
 
 # --- INVESTIGATION PIPELINE ---
 @api_router.post("/incidents/{alert_id_str}/investigate")
