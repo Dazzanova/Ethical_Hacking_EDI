@@ -7,6 +7,8 @@ services:
       - "8000:8000"
     environment:
       - DATABASE_URL=postgresql+psycopg://caira_user:caira_password@db:5432/caira_db
+      - CAIRA_ENV=production
+      - CAIRA_AUTO_CREATE_SCHEMA=false
       - OPENAI_COMPAT_API_KEY=${OPENAI_COMPAT_API_KEY:-}
       - CAIRA_API_KEY=${CAIRA_API_KEY:-}
       - CAIRA_ALLOWED_ORIGINS=http://localhost:3000

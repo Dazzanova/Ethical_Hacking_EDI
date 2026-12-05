@@ -54,9 +54,14 @@ echo "✅ Configuration verified!"
 echo ""
 echo "🚀 Starting CAIRA Backend Server..."
 echo "   API Docs: http://localhost:8000/docs"
-echo "   Health Check: http://localhost:8000/"
+echo "   Health Check: http://localhost:8000/health"
 echo ""
 echo "Press Ctrl+C to stop."
 echo ""
+
+if [[ "${DATABASE_URL:-}" == postgres* ]]; then
+    echo "🗄️  Applying database migrations..."
+    alembic upgrade head
+fi
 
 uvicorn app.main:app --reload --port 8000 --host 0.0.0.0
