@@ -53,10 +53,10 @@
 
 ## Phase 5 — Incident correlation and action policy
 
-- [ ] `Incident` entity; alerts correlate by entity + time window.
-- [ ] Action catalog with preconditions, required confidence, approval gates, reversibility.
-- [ ] Blast-radius computed from asset criticality and action scope.
-- [ ] Simulate-vs-execute interface with idempotency keys.
+- [x] `Incident` entity; alerts correlate by entity + time window.
+- [x] Action catalog with preconditions, required confidence, approval gates, reversibility.
+- [x] Blast-radius computed from asset criticality and action scope.
+- [x] Simulate-vs-execute interface with idempotency keys.
 
 **Acceptance:** related alerts form one incident; high-impact actions require approval; repeated execution is idempotent.
 
