@@ -202,6 +202,22 @@ export async function createScenario(payload: any) {
   return res.json();
 }
 
+export async function generateScenarios(
+  count: number = 5,
+  seed: number = 0,
+  actor: string = "root@caira.local",
+  role: string = "admin",
+) {
+  const res = await apiFetch(
+    `${API_BASE}/scenarios/generate?count=${count}&seed=${seed}`,
+    {
+      method: "POST",
+      headers: { "X-Actor": actor, "X-Role": role },
+    },
+  );
+  return res.json();
+}
+
 export async function fetchDatabaseSchema() {
   const res = await apiFetch(`${API_BASE}/schema`, { cache: "no-store" });
   return res.json();

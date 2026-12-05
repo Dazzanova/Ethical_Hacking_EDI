@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Plus, CheckCircle2 } from "lucide-react";
-import { createScenario } from "@/lib/api";
+import { generateScenarios, createScenario } from "@/lib/api";
 
 // ─── Field row ────────────────────────────────────────────────────────────────
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
@@ -26,6 +26,7 @@ export default function ScenariosPage() {
   const [expectedResult, setExpectedResult] = useState("UNCERTAIN");
   const [creating, setCreating] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [batch, setBatch] = useState<{ count: number; scenarios: { name: string }[] } | null>(null);
 
   const handleCreate = async () => {
     setCreating(true);
@@ -44,6 +45,19 @@ export default function ScenariosPage() {
       setSuccess(true);
     } catch (err) {
       console.error("Scenario creation failed:", err);
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleGenerateBatch = async () => {
+    setCreating(true);
+    try {
+      const manifest = await generateScenarios(5, 0);
+      setBatch(manifest);
+      setSuccess(false);
+    } catch (err) {
+      console.error("Adversarial generation failed:", err);
     } finally {
       setCreating(false);
     }
@@ -146,6 +160,16 @@ export default function ScenariosPage() {
               {creating ? "Generating…" : "Generate Test Scenario"}
             </button>
 
+            <button
+              onClick={handleGenerateBatch}
+              disabled={creating}
+              className="btn-secondary"
+              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+            >
+              <Plus style={{ width: 12, height: 12 }} />
+              Generate Adversarial Batch
+            </button>
+
             {success && (
               <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "#34d399" }}>
                 <CheckCircle2 style={{ width: 13, height: 13 }} />
@@ -153,6 +177,12 @@ export default function ScenariosPage() {
               </div>
             )}
           </div>
+
+          {batch && (
+            <div style={{ fontSize: 11, color: "var(--text-secondary)", background: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", borderRadius: 4, padding: "8px 10px" }}>
+              Generated {batch.count} adversarial scenarios: {batch.scenarios.map((item) => item.name).join(" · ")}
+            </div>
+          )}
         </div>
       </div>
     </div>
