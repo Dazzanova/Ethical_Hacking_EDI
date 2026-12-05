@@ -128,6 +128,44 @@ export async function runEvaluationHarness(agentVersion: string = "CAIRA-v1.0") 
   return res.json();
 }
 
+export async function fetchTier2Queue() {
+  const res = await apiFetch(`${API_BASE}/tier2/queue`, { cache: "no-store" });
+  return res.json();
+}
+
+export async function claimTier2Alert(alertId: string, analyst: string) {
+  const res = await apiFetch(`${API_BASE}/tier2/${encodeURIComponent(alertId)}/claim`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ analyst }),
+  });
+  return res.json();
+}
+
+export async function resolveTier2Alert(
+  alertId: string,
+  payload: { analyst: string; verdict: string; rationale: string },
+) {
+  const res = await apiFetch(`${API_BASE}/tier2/${encodeURIComponent(alertId)}/resolve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
+export async function fetchFeedback() {
+  const res = await apiFetch(`${API_BASE}/feedback`, { cache: "no-store" });
+  return res.json();
+}
+
+export async function recalibratePolicy(apply: boolean = false) {
+  const res = await apiFetch(`${API_BASE}/feedback/recalibrate?apply=${apply ? "true" : "false"}`, {
+    method: "POST",
+  });
+  return res.json();
+}
+
 export async function fetchScenarios() {
   const res = await apiFetch(`${API_BASE}/scenarios`, { cache: "no-store" });
   return res.json();
