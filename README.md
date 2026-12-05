@@ -164,6 +164,7 @@ Copy `backend/.env.example` to `backend/.env` and set the required API key for y
 | `OPENAI_COMPAT_API_KEY` | `provider: openai_compat` | API key for any OpenAI-compatible provider (BharatCode, Groq, Together, OpenAI, local servers) |
 | `DATABASE_URL` | optional | Overrides `database.url` from `config.yaml` |
 | `CAIRA_API_KEY` | optional | When set, mutating API requests require `X-API-Key` |
+| `CAIRA_ROLE_KEYS` | production | Comma-separated `role=key` map that binds roles to API keys; when set, `X-Role` is ignored |
 | `CAIRA_ALLOWED_ORIGINS` | optional | Comma-separated CORS allowlist (default `http://localhost:3000`) |
 | `CAIRA_SEED_DEMO_DATA` | optional | Seed demo data on startup (`true` by default); evaluations are never run automatically |
 | `CAIRA_ENV` | optional | `production` enables strict startup checks |

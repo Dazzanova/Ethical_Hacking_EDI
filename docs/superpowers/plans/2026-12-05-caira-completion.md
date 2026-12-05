@@ -90,3 +90,15 @@
 
 **Acceptance:** containment stays simulated by default, real dispatch requires explicit flags and admin role, and evaluation results are reproducible from a seeded database.
 
+## Phase 9 — Credential-bound authorization
+
+- [x] `CAIRA_ROLE_KEYS` maps API keys to `admin`, `tier2`, or `analyst`.
+- [x] Mutating requests are authenticated by the bound key; `X-Role` is ignored when binding is enabled.
+- [x] Constant-time key comparison; keys are never logged, returned, or stored.
+- [x] Production startup warns when role binding is absent.
+- [x] Root safety banner reflects the live adapter and action settings.
+- [x] Tests cover admin/analyst separation, spoofed headers, invalid keys, precedence, and legacy mode.
+
+**Acceptance:** an analyst key cannot execute admin actions by sending `X-Role: admin`, and the shared-key header mode remains an explicit development fallback.
+
+

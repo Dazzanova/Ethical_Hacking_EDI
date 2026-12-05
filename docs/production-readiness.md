@@ -52,6 +52,7 @@ reads are capped, and only 5xx or connection failures are retried.
 | `CAIRA_ENV` | `development` or `production` | `development` |
 | `CAIRA_AUTO_CREATE_SCHEMA` | Override create_all gating | unset |
 | `CAIRA_API_KEY` | Require `X-API-Key` on mutations | unset |
+| `CAIRA_ROLE_KEYS` | `role=key` map; binds roles to credentials | unset |
 | `CAIRA_ALLOWED_ORIGINS` | CORS allowlist | localhost:3000 |
 | `CAIRA_ALLOW_REAL_ACTIONS` | Enable real containment | `false` |
 | `CAIRA_ACTION_ADAPTER` | `dry_run` or `webhook` | `dry_run` |
@@ -65,6 +66,27 @@ reads are capped, and only 5xx or connection failures are retried.
 Secrets are read from the environment only. `.env` files are for local use and
 must never be committed. Rotate any key that has appeared in git history; the
 current tracked files contain placeholders only.
+
+## Authentication and authorization
+
+Authorization is enforced on every privileged endpoint through role
+permissions. Authentication of the role depends on configuration:
+
+- **Bound roles (recommended, production):** set
+  `CAIRA_ROLE_KEYS="admin=<key>,tier2=<key>,analyst=<key>"`. A mutating request
+  must present one of those keys in `X-API-Key`; the matching role is attached
+  to the request. `X-Role` is ignored, so a key cannot claim a role it was not
+  issued.
+- **Shared key (development):** with only `CAIRA_API_KEY` set, any holder can
+  authenticate and `X-Role` selects the role. This is convenient locally but
+  should not be used where containment is enabled.
+- **No key:** mutating endpoints are unauthenticated. Production startup logs a
+  warning.
+
+Role keys take precedence over `CAIRA_API_KEY` when both are set. Keys are
+compared in constant time and never logged or stored. Browser deployments should
+use a backend-for-frontend or OIDC rather than embedding service keys in the
+frontend; per-user identity and key rotation are out of scope.
 
 **Encryption at rest** is delegated to the database and volume layer: use
 PostgreSQL with storage encryption (or a managed service with encryption
@@ -101,6 +123,9 @@ expose PostgreSQL or uvicorn directly to the internet.
 5. **Audit is append-only and hash-chained.** Every investigation emits ordered
    events from ingestion through action, and the chain verifier must pass
    before completeness is claimed.
+6. **Roles are bound to credentials in production.** When `CAIRA_ROLE_KEYS` is
+   set, the role comes from the presented key and `X-Role` is ignored. The
+   shared-key + header mode is a development fallback only.
 
 ## Threat model
 
@@ -117,7 +142,8 @@ containment actions.
 | Adapter exfiltration / SSRF | HTTPS-only outside localhost, no redirects, no embedded credentials, capped response |
 | Adapter tampering | HMAC-SHA256 request signature and secret kept in environment |
 | Audit tampering | Append-only triggers, hash chain verification |
-| Privilege misuse | Roles (`analyst`, `tier2`, `admin`, `agent`) with per-action permissions |
+| Privilege misuse | Roles (`analyst`, `tier2`, `admin`, `agent`) with per-action permissions; credential-bound role keys in production |
+| Role spoofing via `X-Role` | Header ignored whenever `CAIRA_ROLE_KEYS` binds the role to the API key |
 | Data leakage | API-key gate, CORS allowlist, PII redaction, retention policy |
 
 Out of scope: host compromise, malicious database administrators, model
