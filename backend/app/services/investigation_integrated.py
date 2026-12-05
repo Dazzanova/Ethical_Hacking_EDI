@@ -22,6 +22,7 @@ from app.services.investigation import compute_confidence
 from app.services.investigation_transactions import InvestigationTransaction
 from app.services.audit_appender import append_audit_record, GENESIS_HASH
 from app.services.evaluation_context import EvaluationContext
+from app.services.guardrails import screen_alert
 from app.agent.graph import run_agent_investigation
 
 
@@ -76,6 +77,7 @@ def run_investigation_pipeline_integrated(
     
     # Start atomic transaction
     with InvestigationTransaction(db, alert_id_str) as tx:
+        screen = screen_alert(alert_record)
         tx.record_event(
             event_type="ALERT_INGESTED",
             reasoning_step="Alert accepted by the investigation pipeline.",
@@ -84,6 +86,7 @@ def run_investigation_pipeline_integrated(
                 "severity": alert_record.severity,
                 "source_ip": alert_record.source_ip,
                 "target_asset": alert_record.target_asset,
+                **screen.as_event_content(),
             },
         )
         tx.record_event(

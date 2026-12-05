@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.models.domain import AlertRecord
 from app.services.confidence_policy import get_policy
 from app.services.decision import resolve_action, resolve_verdict
+from app.services.guardrails import screen_alert
 from app.services.investigation import assess_confidence
 from app.services.investigation_transactions import InvestigationTransaction
 from app.services.tools import (
@@ -56,6 +57,7 @@ def run_tool_based_investigation(
         raise ValueError(f"Alert {alert_id} not found")
 
     with InvestigationTransaction(db, alert_id) as tx:
+        screen = screen_alert(alert)
         tx.record_event(
             event_type="ALERT_INGESTED",
             reasoning_step="Alert accepted by the investigation pipeline.",
@@ -64,6 +66,7 @@ def run_tool_based_investigation(
                 "severity": alert.severity,
                 "source_ip": alert.source_ip,
                 "target_asset": alert.target_asset,
+                **screen.as_event_content(),
             },
         )
         tx.record_event(

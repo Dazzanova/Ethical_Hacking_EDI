@@ -12,6 +12,7 @@ from langchain_core.tools import tool
 from app.schemas.schemas import Alert, EvidenceItem, Decision
 from app.services.tools import log_lookup, threat_intel_lookup, asset_criticality_lookup
 from app.services.confidence_policy import get_policy
+from app.services.guardrails import render_alert_section, validate_decision
 from app.core.config import get_settings
 
 # ── System prompt ────────────────────────────────────────────────────────────────
@@ -188,16 +189,9 @@ def call_agent(state: AgentState) -> dict:
     messages = [SystemMessage(content=build_system_prompt())]
 
     if state.get("alert"):
-        a = state["alert"]
-        alert_id = getattr(a, "alert_id", a.get("alert_id", "") if isinstance(a, dict) else "")
-        alert_type = getattr(a, "alert_type", a.get("alert_type", "") if isinstance(a, dict) else "")
-        source_ip = getattr(a, "source_ip", a.get("source_ip", "") if isinstance(a, dict) else "")
-        target_user = getattr(a, "target_user", a.get("target_user", "") if isinstance(a, dict) else "")
-        messages.append(
-            HumanMessage(
-                content=f"Alert ID: {alert_id}, Type: {alert_type}, Source IP: {source_ip}, Target: {target_user}"
-            )
-        )
+        # Alert fields are attacker-influenced: render them as a delimited data
+        # block so injected instructions cannot masquerade as system prompts.
+        messages.append(HumanMessage(content=render_alert_section(state["alert"])))
 
     if state.get("evidence_log"):
         ev_lines = []
@@ -262,32 +256,28 @@ def execute_tool(state: AgentState) -> dict:
                 "step": "investigate",
             }
         
-        verdict_val = args.get("verdict", "uncertain")
-        conf_val = float(args.get("confidence", 0.0))
+        validated, violations = validate_decision(args)
+        verdict_val = validated["verdict"]
+        conf_val = float(validated["confidence"])
         llm_conf_val = float(args.get("llm_reported_confidence", conf_val))
-        action_val = args.get("action", "escalate")
-        cited_ev = args.get("cited_evidence", "")
-        if isinstance(cited_ev, str):
-            cited_list = [c.strip() for c in cited_ev.split(",") if c.strip()]
-        elif isinstance(cited_ev, list):
-            cited_list = [str(c) for c in cited_ev]
-        else:
-            cited_list = []
+        action_val = validated["action"]
+        cited_list = validated["cited_evidence"]
 
         alert_obj = state.get("alert")
         alert_id_val = getattr(alert_obj, "alert_id", alert_obj.get("alert_id", "") if isinstance(alert_obj, dict) else "")
 
         dec = Decision(
             alert_id=alert_id_val,
-            verdict=verdict_val if verdict_val in ["benign", "uncertain", "malicious"] else "uncertain",
+            verdict=verdict_val,
             confidence=conf_val,
             llm_reported_confidence=llm_conf_val,
-            action=action_val if action_val in ["none", "escalate", "isolate_host", "block_ip"] else "escalate",
+            action=action_val,
             cited_evidence=cited_list,
         )
 
         return {
             "final_decision": dec,
+            "guardrail_violations": violations,
             "step": "end",
         }
 
