@@ -17,19 +17,16 @@ from typing import Any, Dict, List, Tuple
 from sqlalchemy.orm import Session
 
 from app.models.domain import AlertRecord
-from app.services.confidence_policy import get_policy
+from app.services.ablation import DEFAULT_ARM, get_arm
 from app.services.decision import resolve_action, resolve_verdict
 from app.services.guardrails import screen_alert
-from app.services.investigation import assess_confidence
+from app.services.evidence_model import assess_evidence
 from app.services.investigation_transactions import InvestigationTransaction
 from app.services.tools import (
     asset_criticality_lookup,
     log_lookup,
     threat_intel_lookup,
 )
-
-TRUST_WEIGHTS = get_policy().trust_weights
-
 
 def _invoke_tools(
     db: Session, alert: AlertRecord
@@ -49,12 +46,22 @@ def _invoke_tools(
 
 
 def run_tool_based_investigation(
-    db: Session, alert_id: str, scoring_method: str = "WEIGHTED_TRUST"
+    db: Session,
+    alert_id: str,
+    scoring_method: str = "WEIGHTED_TRUST",
+    variant: str = DEFAULT_ARM,
 ) -> Dict[str, Any]:
-    """Run the three real tools and persist the complete provenance chain."""
+    """Run the three real tools and persist the complete provenance chain.
+
+    ``variant`` selects an ablation arm from ``app.services.ablation``. The
+    default reproduces production behaviour exactly.
+    """
     alert = db.query(AlertRecord).filter(AlertRecord.alert_id == alert_id).first()
     if not alert:
         raise ValueError(f"Alert {alert_id} not found")
+
+    arm = get_arm(variant)
+    policy = arm.policy_factory()
 
     with InvestigationTransaction(db, alert_id) as tx:
         screen = screen_alert(alert)
@@ -108,7 +115,7 @@ def run_tool_based_investigation(
                     "content": evidence_item.content,
                     "evidence_score": float(evidence_item.raw_strength),
                     "trust_tier": tier,
-                    "trust_weight": TRUST_WEIGHTS.get(tier, 0.2),
+                    "trust_weight": policy.trust_weight(tier),
                     "reason": (
                         f"Evidence from {evidence_item.source_tool} "
                         f"(group={evidence_item.independence_group}, "
@@ -133,10 +140,15 @@ def run_tool_based_investigation(
                 actor="agent",
             )
 
-        assessment = assess_confidence(evidence_log)
+        assessment = assess_evidence(
+            evidence_log,
+            policy,
+            enable_corroboration=arm.enable_corroboration,
+            enable_conflict=arm.enable_conflict,
+        )
         confidence = assessment.confidence
-        classification = resolve_verdict(confidence).upper()
-        action = resolve_action(confidence).upper()
+        classification = resolve_verdict(confidence, policy).upper()
+        action = resolve_action(confidence, policy).upper()
 
         tx.record_event(
             event_type="CONFIDENCE_COMPUTED",

@@ -5,18 +5,22 @@ The thresholds themselves live in ``confidence_policy`` so the decision engine,
 agent prompt, evaluator, and API all agree.
 """
 
+from typing import Optional
+
 from app.services.decision_policy import classify_confidence
-from app.services.confidence_policy import get_policy
+from app.services.confidence_policy import ConfidencePolicy, get_policy
 
 
-def resolve_action(confidence: float) -> str:
+def resolve_action(
+    confidence: float, policy: Optional[ConfidencePolicy] = None
+) -> str:
     """
     Resolves the automated action from the active confidence policy:
     malicious band → isolate_host
     uncertain band → escalate
     benign band    → none
     """
-    classification = classify_confidence(confidence)
+    classification = classify_confidence(confidence, policy)
     if classification == "MALICIOUS":
         return "isolate_host"
     elif classification == "UNCERTAIN":
@@ -25,9 +29,11 @@ def resolve_action(confidence: float) -> str:
         return "none"
 
 
-def resolve_verdict(confidence: float) -> str:
-    """Resolve the verdict classification (lowercase) from the active policy."""
-    return classify_confidence(confidence).lower()
+def resolve_verdict(
+    confidence: float, policy: Optional[ConfidencePolicy] = None
+) -> str:
+    """Resolve the verdict classification (lowercase) from the given policy."""
+    return classify_confidence(confidence, policy).lower()
 
 
 def thresholds() -> dict:

@@ -6,9 +6,12 @@ Thresholds and trust weights come from ``confidence_policy``; this module turns
 them into classifications, action bands, and human-readable rationale.
 """
 
+from typing import Optional
+
 from app.services.confidence_policy import (
     DEFAULT_MALICIOUS_THRESHOLD,
     DEFAULT_UNCERTAIN_THRESHOLD,
+    ConfidencePolicy,
     get_policy,
 )
 
@@ -18,13 +21,15 @@ UNCERTAIN_MIN = DEFAULT_UNCERTAIN_THRESHOLD  # confidence >= 0.40 and < 0.75 →
 MALICIOUS_MIN = DEFAULT_MALICIOUS_THRESHOLD  # confidence >= 0.75 → MALICIOUS
 
 
-def classify_confidence(confidence: float) -> str:
+def classify_confidence(
+    confidence: float, policy: Optional[ConfidencePolicy] = None
+) -> str:
     """
     Deterministic confidence-to-classification mapping.
 
     Returns one of: MALICIOUS, UNCERTAIN, BENIGN
     """
-    return get_policy().band(confidence)
+    return (policy or get_policy()).band(confidence)
 
 
 def get_action_for_classification(classification: str, alert: dict = None) -> str:

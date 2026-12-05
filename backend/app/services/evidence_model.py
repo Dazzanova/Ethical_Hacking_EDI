@@ -135,9 +135,17 @@ def _trust_weight(item: Any, policy: ConfidencePolicy) -> float:
 
 
 def assess_evidence(
-    evidence_items: List[Any], policy: Optional[ConfidencePolicy] = None
+    evidence_items: List[Any],
+    policy: Optional[ConfidencePolicy] = None,
+    *,
+    enable_corroboration: bool = True,
+    enable_conflict: bool = True,
 ) -> EvidenceAssessment:
-    """Compute reliability-weighted confidence with corroboration and conflict."""
+    """Compute reliability-weighted confidence with corroboration and conflict.
+
+    ``enable_corroboration`` and ``enable_conflict`` exist solely for ablation
+    experiments. Production callers use the defaults.
+    """
     policy = policy or get_policy()
     if not evidence_items:
         return EvidenceAssessment(
@@ -193,10 +201,10 @@ def assess_evidence(
 
     corroboration_bonus = 0.0
     dominant_signal = UNKNOWN
-    if malicious_groups > benign_groups and malicious_groups >= 2:
+    if enable_corroboration and malicious_groups > benign_groups and malicious_groups >= 2:
         dominant_signal = MALICIOUS
         corroboration_bonus = min(0.10, 0.05 * (malicious_groups - 1))
-    elif benign_groups > malicious_groups and benign_groups >= 2:
+    elif enable_corroboration and benign_groups > malicious_groups and benign_groups >= 2:
         dominant_signal = BENIGN
         corroboration_bonus = -min(0.10, 0.05 * (benign_groups - 1))
     elif malicious_groups:
@@ -208,7 +216,7 @@ def assess_evidence(
 
     conflict_score = 0.0
     conflicting_sources: List[str] = []
-    if strong_malicious and strong_benign:
+    if enable_conflict and strong_malicious and strong_benign:
         conflict_score = min(max(strong_malicious.values()), max(strong_benign.values()))
         conflicting_sources = sorted(set(strong_malicious) | set(strong_benign))
         # Pull toward 0.5 proportionally to the strength of the contradiction.
