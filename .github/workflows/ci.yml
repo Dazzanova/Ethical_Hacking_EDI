@@ -19,6 +19,13 @@ jobs:
       - name: Compile check
         working-directory: backend
         run: .venv/bin/python -m compileall -q app tests
+      - name: Verify migrations apply cleanly
+        working-directory: backend
+        env:
+          DATABASE_URL: sqlite:////tmp/caira_migrations.db
+        run: |
+          .venv/bin/alembic upgrade head
+          .venv/bin/alembic check
       - name: Run tests against a disposable database
         working-directory: backend
         env:
