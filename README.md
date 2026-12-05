@@ -34,9 +34,10 @@ It enforces an **evidence-gated reasoning architecture**: instead of taking imme
    - Every reasoning step, tool call, and decision is linked in a block-by-block SHA-256 hash chain with live integrity verification.
 
 5. **Adversarial Evaluation Harness**:
-   - Runs real tool-based investigations across 8 benchmark scenarios (misleading threat intel, conflicting telemetry, untrusted injection, false positives).
-   - Computes EGAR (Evidence-Gated Action Rate), False Positive Containment Rate, TTFC, and compares CAIRA vs Baseline Hasty Agent.
-   - Reports `metric_source=executed_investigation_pipeline` so synthetic and executed results are not conflated.
+   - Keeps the original 8-scenario demo and adds a frozen 80-scenario factorial catalog plus 5 injection variants.
+   - Runs six ablation arms on identical scenarios: full, no trust weighting, no conflict handling, no corroboration, no evidence gate, and the rule strawman.
+   - Reports confusion matrices, per-class precision/recall/F1, Wilson and bootstrap intervals, unsafe containment, missed-malicious, escalation, weighted cost, and TTFC.
+   - Separately exercises the real LLM graph with a scripted model (cooperative and injection-compromised) for tool selection, contract validity, and injection resistance.
 
 6. **Tier-2 Feedback and Policy Recalibration**:
    - Analysts can claim and resolve escalated investigations, label outcomes, and preview a recalibration.
@@ -68,7 +69,7 @@ It enforces an **evidence-gated reasoning architecture**: instead of taking imme
 - `/audit`: Cryptographic SHA-256 Audit Trail with live integrity verifier.
 - `/incidents`: Correlated incidents with gated simulated/real containment and adapter status.
 - `/tier2`: Tier-2 escalation queue, feedback labels, and persisted policy versions.
-- `/evaluation`: Evaluation Harness running 8 benchmark scenarios and Baseline comparison.
+- `/evaluation`: Evaluation Harness running the 8-scenario demo and Baseline comparison.
 - `/scenarios`: Adversarial Scenario Generator.
 - `/reports`: Formatted CSV Report Exporters for Incidents, Audits, Evaluations, and Scenarios.
 
@@ -136,7 +137,9 @@ npm run build
 
 ## Documentation
 
-- [`docs/evaluation-results.md`](docs/evaluation-results.md) — reproducible benchmark table, calibration, and limitations.
+- [`docs/evaluation-results.md`](docs/evaluation-results.md) — original 8-scenario benchmark, calibration, and limitations.
+- [`docs/evaluation-phase1.md`](docs/evaluation-phase1.md) — frozen 80-scenario catalog, six-arm ablation, uncertainty intervals, and LLM-path evaluation.
+- [`docs/evaluation/protocol-v1.json`](docs/evaluation/protocol-v1.json) — pre-registered protocol and catalog hash.
 - [`docs/production-readiness.md`](docs/production-readiness.md) — deployment contract, safety invariants, threat model, and operations.
 
 ## LLM Provider Configuration

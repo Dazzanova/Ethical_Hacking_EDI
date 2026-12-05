@@ -158,6 +158,11 @@ provider compromise, and supply-chain attacks on dependencies.
   fraction of exact classification matches. False positives, audit
   completeness, traceability, time-to-first-conclusion, and blast radius are
   reported alongside.
+- `docs/evaluation-phase1.md` adds a pre-registered 80-scenario factorial
+  catalog, an independent label rubric, six ablation arms, confusion matrices,
+  Wilson/bootstrap intervals, and criticality-weighted containment cost. It
+  reports negative findings (for example, the current corroboration bonus is
+  not clearly beneficial on that catalog) rather than only the demo result.
 - The baseline is an explicitly synthetic rule-based strawman; CAIRA results are
   labelled `synthetic: false` and `metric_source: executed_investigation_pipeline`.
 - `GET /api/evaluation/calibration` reports Brier score, ECE, and reliability
@@ -171,9 +176,12 @@ provider compromise, and supply-chain attacks on dependencies.
 
 ## Known limitations
 
-- The production investigation path still depends on an external LLM; the
-  evaluation harness intentionally uses a deterministic tool-based pipeline, so
-  prompt-following and tool-selection quality are not measured.
+- The deterministic harness still omits prompt-following. A separate
+  LLM-path harness (`scripts/llm_path_report.py`) drives the real graph and
+  tools with a scripted cooperative/compromised model and reports tool
+  selection, contract validity, and injection resistance. Live-model runs are
+  opt-in and not part of the reproducible default, so live prompt robustness
+  remains unmeasured here.
 - Real containment is a signed webhook or the dry-run adapter; vendor EDR and
   firewall SDKs are intentionally out of scope.
 - Policy recalibration persists applied versions and reloads them at startup;

@@ -90,3 +90,21 @@ asset, so seeded rows shadowed the scenario's manipulated evidence. Fixtures now
 override existing rows for the duration of an investigation and restore them
 afterward; a regression test seeds first and asserts the expected
 classification for SCN-002, SCN-003, SCN-005, and SCN-008.
+
+## Phase 1: frozen factorial catalog and ablations (2026-12-06)
+
+The eight-scenario table above is retained as the original demo benchmark. A
+larger, pre-registered evaluation now lives in
+[`docs/evaluation-phase1.md`](evaluation-phase1.md): 80 factorial scenarios, an
+independent label rubric, six ablation arms, confusion matrices, Wilson and
+bootstrap intervals, safety/cost metrics, and a separate LLM-path harness.
+
+Headline result on that catalog: `full` scores 0.650 accuracy / 0.652 macro F1
+with 8.75% unsafe containment and zero missed malicious cases, while
+`no_evidence_gate` scores 0.275 accuracy with 53.75% unsafe containment. The
+ablation also shows the current corroboration bonus is not clearly beneficial
+and the trust weights may need recalibration; those are reported as findings,
+not hidden. Results remain authored-fixture results, not external validity.
+
+Reproduce with `python scripts/phase1_evaluation.py` and
+`python scripts/llm_path_report.py --mode mocked` from `backend/`.
