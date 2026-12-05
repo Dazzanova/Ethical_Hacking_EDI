@@ -22,6 +22,7 @@ from app.services.confidence_policy import (
     get_policy,
     set_policy_override,
 )
+from app.services.policy_store import save_policy_version
 
 VALID_VERDICTS = {"MALICIOUS", "UNCERTAIN", "BENIGN"}
 
@@ -216,6 +217,7 @@ def recalibrate(
     db: Session,
     apply: bool = False,
     step: float = 0.05,
+    actor: str = "system",
 ) -> Dict[str, Any]:
     """Search threshold pairs that best agree with resolved analyst verdicts."""
     samples = _label_samples(db)
@@ -260,9 +262,25 @@ def recalibrate(
 
     best_policy = best_policy or current
     after = _metrics(samples, best_policy)
-    policy_version = f"POLICY-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+    improvement = round(after["accuracy"] - before["accuracy"], 4)
+    policy_version = (
+        f"POLICY-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+        f"-{uuid4().hex[:4].upper()}"
+    )
 
     if apply:
+        row = save_policy_version(
+            db,
+            best_policy,
+            samples=len(samples),
+            before_accuracy=before["accuracy"],
+            after_accuracy=after["accuracy"],
+            improvement=improvement,
+            applied=True,
+            actor=actor,
+            version=policy_version,
+        )
+        policy_version = row.version
         set_policy_override(best_policy)
 
     return {
@@ -270,7 +288,7 @@ def recalibrate(
         "samples": len(samples),
         "before": before,
         "after": after,
-        "improvement": round(after["accuracy"] - before["accuracy"], 4),
+        "improvement": improvement,
         "proposed": best_policy.as_dict(),
         "applied": bool(apply),
         "reason": (

@@ -192,6 +192,23 @@ class AnalystFeedback(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
+class ConfidencePolicyVersion(Base):
+    __tablename__ = "confidence_policy_versions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    version = Column(String, unique=True, index=True, nullable=False)
+    uncertain_threshold = Column(Float, nullable=False)
+    malicious_threshold = Column(Float, nullable=False)
+    trust_weights = Column(Text, nullable=False)
+    samples = Column(Integer, default=0)
+    before_accuracy = Column(Float, default=0.0)
+    after_accuracy = Column(Float, default=0.0)
+    improvement = Column(Float, default=0.0)
+    applied = Column(Boolean, default=False, index=True)
+    created_by = Column(String, default="system")
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 # --- NEW: Real tool backing tables ---
 
 class LogEntry(Base):

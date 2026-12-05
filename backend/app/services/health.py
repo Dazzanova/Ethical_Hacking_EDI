@@ -19,6 +19,7 @@ REQUIRED_TABLES = {
     "incidents",
     "action_executions",
     "analyst_feedback",
+    "confidence_policy_versions",
 }
 
 

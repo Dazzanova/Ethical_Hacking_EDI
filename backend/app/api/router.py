@@ -46,6 +46,12 @@ from app.services.action_policy import (
 )
 from app.services.identity import Actor, PermissionDenied, get_actor, require_permission
 from app.services.observability import investigation_span, metrics
+from app.services.policy_store import (
+    activate_policy_version,
+    active_policy_version,
+    list_policy_versions,
+    load_active_policy,
+)
 from app.services.privacy import redact_payload, retention_report
 from app.services.scenario_generator import (
     generate_scenarios,
@@ -554,7 +560,35 @@ def get_feedback(db: Session = Depends(get_db)):
 @api_router.post("/feedback/recalibrate")
 def recalibrate_policy(apply: bool = False, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
     _authorize(actor, "policy:apply" if apply else "policy:preview")
-    return recalibrate(db, apply=apply)
+    return recalibrate(db, apply=apply, actor=actor.name)
+
+
+@api_router.get("/evaluation/policy/versions")
+def get_policy_versions(db: Session = Depends(get_db)):
+    return {
+        "active": active_policy_version(db),
+        "versions": list_policy_versions(db),
+    }
+
+
+@api_router.post("/evaluation/policy/versions/{version}/activate")
+def activate_policy(version: str, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "policy:apply")
+    try:
+        return activate_policy_version(db, version, actor=actor.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@api_router.post("/evaluation/policy/reload")
+def reload_policy(db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    """Re-install the persisted active policy (useful after a restart/import)."""
+    _authorize(actor, "policy:apply")
+    policy = load_active_policy(db)
+    return {
+        "loaded": policy is not None,
+        "active": active_policy_version(db),
+    }
 
 
 # --- OPERATIONS / OBSERVABILITY ---

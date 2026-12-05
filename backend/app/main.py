@@ -62,6 +62,23 @@ async def lifespan(app: FastAPI):
     if "audit_trails" in inspect(engine).get_table_names():
         protect_audit_immutability()
 
+    # Re-install the last applied confidence policy so recalibration survives
+    # a process restart. Missing table (pre-migration) is tolerated.
+    if "confidence_policy_versions" in inspect(engine).get_table_names():
+        from app.services.policy_store import load_active_policy
+
+        policy_session = SessionLocal()
+        try:
+            active = load_active_policy(policy_session)
+            logger.info(
+                "active confidence policy loaded"
+                if active
+                else "no persisted confidence policy; using defaults",
+                extra={"event": "policy_loaded"},
+            )
+        finally:
+            policy_session.close()
+
     seed_enabled = os.getenv("CAIRA_SEED_DEMO_DATA", "true").lower() not in (
         "false",
         "0",
