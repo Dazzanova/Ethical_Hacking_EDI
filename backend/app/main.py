@@ -7,15 +7,30 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.database import engine, Base, SessionLocal
+from app.database import engine, Base, SessionLocal, resolve_database_url
 from app.api.router import api_router
 from app.services.seeder import seed_database
 from app.services.audit_immutability import protect_audit_immutability
+from app.services.health import liveness, production_checks, readiness_status
+from app.services.observability import configure_logging
 
 logger = logging.getLogger(__name__)
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 API_KEY_ENV = "CAIRA_API_KEY"
+
+
+def _auto_create_schema() -> bool:
+    """
+    SQLite dev uses create_all for zero-config startup. Production and
+    PostgreSQL require Alembic migrations instead.
+    """
+    explicit = os.getenv("CAIRA_AUTO_CREATE_SCHEMA")
+    if explicit is not None:
+        return explicit.strip().lower() in ("1", "true", "yes", "on")
+    if os.getenv("CAIRA_ENV", "development").lower() == "production":
+        return False
+    return resolve_database_url().startswith("sqlite")
 
 
 def _resolved_cors_origins() -> list[str]:
@@ -28,9 +43,24 @@ def _resolved_cors_origins() -> list[str]:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Create schema, enforce audit immutability, optionally seed demo data."""
-    Base.metadata.create_all(bind=engine)
-    protect_audit_immutability()
+    """Create schema for local development, or require migrations in production."""
+    configure_logging()
+    for warning in production_checks()["warnings"]:
+        logger.warning(warning, extra={"event": "startup_config_warning"})
+
+    if _auto_create_schema():
+        Base.metadata.create_all(bind=engine)
+        logger.info("schema auto-created (development mode)", extra={"event": "schema_ready"})
+    else:
+        logger.info(
+            "schema auto-create disabled; run `alembic upgrade head`",
+            extra={"event": "schema_ready"},
+        )
+
+    from sqlalchemy import inspect
+
+    if "audit_trails" in inspect(engine).get_table_names():
+        protect_audit_immutability()
 
     seed_enabled = os.getenv("CAIRA_SEED_DEMO_DATA", "true").lower() not in (
         "false",
@@ -94,6 +124,18 @@ def root():
         "docs": "/docs",
         "safety_guard": "SIMULATION MODE ACTIVE — NO REAL INFRASTRUCTURE MODIFIED",
     }
+
+
+@app.get("/health")
+def health():
+    return liveness()
+
+
+@app.get("/ready")
+def ready():
+    checks = readiness_status(engine)
+    status_code = 200 if checks["ready"] else 503
+    return JSONResponse(status_code=status_code, content=checks)
 
 
 if __name__ == "__main__":

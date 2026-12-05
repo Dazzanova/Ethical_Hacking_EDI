@@ -45,6 +45,8 @@ from app.services.action_policy import (
     simulate_decision_action,
 )
 from app.services.identity import Actor, PermissionDenied, get_actor, require_permission
+from app.services.observability import investigation_span, metrics
+from app.services.privacy import redact_payload, retention_report
 from app.services.scenario_generator import (
     generate_scenarios,
     persist_scenarios,
@@ -216,20 +218,29 @@ def investigate_incident(alert_id_str: str, req: InvestigationRequest = Investig
     start_time = time.time()
     try:
         # Always use production path (test mode is test-only)
-        result = run_investigation_pipeline_integrated(
-            db, alert_id_str, scoring_method=req.scoring_method
-        )
-        elapsed = time.time() - start_time
-        
+        with investigation_span(alert_id_str) as span:
+            result = run_investigation_pipeline_integrated(
+                db, alert_id_str, scoring_method=req.scoring_method
+            )
+            elapsed = time.time() - start_time
+            span["confidence"] = result["confidence"]
+            span["classification"] = result["decision"].classification
+
         # Log metrics for monitoring
         logger.info(
-            f"Investigation {alert_id_str}: {elapsed:.2f}s, "
-            f"tools_called={len(result['evidence'])}, "
-            f"confidence={result['confidence']:.4f}, "
-            f"classification={result['decision'].classification}, "
-            f"action={result['decision'].action}"
+            "investigation complete",
+            extra={
+                "event": "investigation_complete",
+                "alert_id": alert_id_str,
+                "actor": actor.name,
+                "duration_ms": round(elapsed * 1000, 1),
+                "tools_called": len(result["evidence"]),
+                "confidence": result["confidence"],
+                "classification": result["decision"].classification,
+                "action": result["decision"].action,
+            },
         )
-        
+
         return {
             "status": "SUCCESS",
             "message": f"Investigation completed for {alert_id_str}.",
@@ -544,6 +555,25 @@ def get_feedback(db: Session = Depends(get_db)):
 def recalibrate_policy(apply: bool = False, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
     _authorize(actor, "policy:apply" if apply else "policy:preview")
     return recalibrate(db, apply=apply)
+
+
+# --- OPERATIONS / OBSERVABILITY ---
+@api_router.get("/telemetry")
+def get_telemetry():
+    """Per-investigation counters, latency percentiles, and recent spans."""
+    return metrics.snapshot()
+
+
+@api_router.get("/privacy/retention")
+def get_retention_policy(db: Session = Depends(get_db)):
+    """Retention windows and counts; audit records are always retained."""
+    return retention_report(db)
+
+
+@api_router.post("/privacy/redact")
+def redact_sample(payload: Dict[str, Any]):
+    """Preview PII redaction applied before logging or export."""
+    return {"redacted": redact_payload(payload)}
 
 
 # --- METRICS & DASHBOARD API ---
