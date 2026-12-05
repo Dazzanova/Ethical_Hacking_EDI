@@ -15,7 +15,7 @@ future adaptive recalibration simple:
 
 import os
 from dataclasses import dataclass, field
-from typing import Dict
+from typing import Dict, Optional
 
 
 DEFAULT_UNCERTAIN_THRESHOLD = 0.40
@@ -67,8 +67,25 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+_active_override: Optional[ConfidencePolicy] = None
+
+
+def set_policy_override(policy: ConfidencePolicy) -> None:
+    """Install a recalibrated policy for the current process."""
+    global _active_override
+    _active_override = policy
+
+
+def clear_policy_override() -> None:
+    global _active_override
+    _active_override = None
+
+
 def get_policy() -> ConfidencePolicy:
-    """Return the active confidence policy, applying environment overrides."""
+    """Return the active confidence policy, applying overrides then environment."""
+    if _active_override is not None:
+        return _active_override
+
     uncertain = _env_float("CAIRA_UNCERTAIN_THRESHOLD", DEFAULT_UNCERTAIN_THRESHOLD)
     malicious = _env_float("CAIRA_MALICIOUS_THRESHOLD", DEFAULT_MALICIOUS_THRESHOLD)
     if malicious < uncertain:

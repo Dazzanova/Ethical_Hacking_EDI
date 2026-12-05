@@ -97,6 +97,16 @@ class AuditTrailResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class FeedbackClaim(BaseModel):
+    analyst: str
+
+
+class FeedbackResolve(BaseModel):
+    analyst: str
+    verdict: Literal["MALICIOUS", "UNCERTAIN", "BENIGN"]
+    rationale: str
+
+
 class ScenarioResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

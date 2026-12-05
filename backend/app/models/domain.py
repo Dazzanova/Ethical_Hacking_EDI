@@ -133,6 +133,25 @@ class Evaluation(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class AnalystFeedback(Base):
+    __tablename__ = "analyst_feedback"
+
+    id = Column(Integer, primary_key=True, index=True)
+    feedback_id = Column(String, unique=True, index=True, nullable=False)
+    alert_id = Column(String, index=True, nullable=False)
+    decision_id = Column(Integer, nullable=True, index=True)
+    analyst = Column(String, nullable=False)
+    verdict = Column(String, nullable=False)  # MALICIOUS, UNCERTAIN, BENIGN
+    rationale = Column(Text, nullable=False)
+    status = Column(String, default="OPEN")  # OPEN, CLAIMED, RESOLVED
+    claimed_by = Column(String, nullable=True)
+    claimed_at = Column(String, nullable=True)
+    resolved_at = Column(String, nullable=True)
+    is_evaluation = Column(Boolean, default=False, index=True)
+    evaluation_run_id = Column(String, nullable=True, index=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 # --- NEW: Real tool backing tables ---
 
 class LogEntry(Base):

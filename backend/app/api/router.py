@@ -12,7 +12,7 @@ from app.models.domain import Alert, ToolCall, Evidence, Decision, AuditTrail, S
 from app.schemas.schemas import (
     AlertIngest, AlertResponse, ToolCallResponse, EvidenceResponse,
     DecisionResponse, AuditTrailResponse, ScenarioResponse, EvaluationResponse,
-    InvestigationRequest
+    InvestigationRequest, FeedbackClaim, FeedbackResolve
 )
 from app.services.normalizer import normalize_alert
 from app.services.trust_engine import assign_trust_tier
@@ -24,6 +24,13 @@ from app.services.investigation import run_investigation_pipeline as run_investi
 from app.services.evaluator import run_evaluation_harness
 from app.services.calibration import build_calibration_report
 from app.services.decision import thresholds as confidence_thresholds
+from app.services.feedback import (
+    claim_alert,
+    list_feedback,
+    recalibrate,
+    resolve_alert,
+    tier2_queue,
+)
 from app.services.tools import log_lookup, threat_intel_lookup, asset_criticality_lookup
 
 logger = logging.getLogger(__name__)
@@ -359,6 +366,57 @@ def get_evaluation_results(db: Session = Depends(get_db)):
             for r in caira_results
         ]
     }
+
+# --- TIER-2 ANALYST FEEDBACK / ADAPTATION ---
+def _feedback_dict(row) -> dict:
+    return {
+        "feedback_id": row.feedback_id,
+        "alert_id": row.alert_id,
+        "decision_id": row.decision_id,
+        "analyst": row.analyst,
+        "verdict": row.verdict,
+        "rationale": row.rationale,
+        "status": row.status,
+        "claimed_by": row.claimed_by,
+        "claimed_at": row.claimed_at,
+        "resolved_at": row.resolved_at,
+    }
+
+
+@api_router.get("/tier2/queue")
+def get_tier2_queue(db: Session = Depends(get_db)):
+    return tier2_queue(db)
+
+
+@api_router.post("/tier2/{alert_id}/claim")
+def claim_tier2_alert(alert_id: str, payload: FeedbackClaim, db: Session = Depends(get_db)):
+    try:
+        row = claim_alert(db, alert_id, payload.analyst)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return _feedback_dict(row)
+
+
+@api_router.post("/tier2/{alert_id}/resolve")
+def resolve_tier2_alert(alert_id: str, payload: FeedbackResolve, db: Session = Depends(get_db)):
+    try:
+        row = resolve_alert(
+            db, alert_id, payload.analyst, payload.verdict, payload.rationale
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return _feedback_dict(row)
+
+
+@api_router.get("/feedback")
+def get_feedback(db: Session = Depends(get_db)):
+    return [_feedback_dict(row) for row in list_feedback(db)]
+
+
+@api_router.post("/feedback/recalibrate")
+def recalibrate_policy(apply: bool = False, db: Session = Depends(get_db)):
+    return recalibrate(db, apply=apply)
+
 
 # --- METRICS & DASHBOARD API ---
 @api_router.get("/metrics")
