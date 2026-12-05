@@ -27,6 +27,22 @@ the completion roadmap.
   p50/p95/max latency, and the most recent spans. Logs are JSON by default
   (`CAIRA_LOG_FORMAT=text` for human-readable output) and include `alert_id`,
   `actor`, `duration_ms`, and `event` fields.
+- **Containment:** `GET /api/actions/adapters` reports the configured adapter
+  and safety flags; `GET /api/actions/executions` lists recent attempts. The
+  default adapter is `dry_run`; `webhook` performs a signed HTTPS POST and is
+  only reachable when `CAIRA_ALLOW_REAL_ACTIONS=true`.
+
+## Containment adapters
+
+Execution keeps the existing confidence, approval, role, and allow-flag gates.
+Before any external call the row is persisted as `PENDING` with its idempotency
+key reserved; the final status is `EXECUTED`, `DRY_RUN`, `FAILED`, or `DENIED`.
+
+The webhook body contains the execution id, idempotency key, alert id, action,
+target, confidence, and approver. Every request carries
+`X-CAIRA-Signature: sha256=<HMAC-SHA256(secret, body)>` and the idempotency key
+header. URLs must use HTTPS outside localhost, redirects are refused, response
+reads are capped, and only 5xx or connection failures are retried.
 
 ## Configuration and secrets
 
@@ -38,6 +54,11 @@ the completion roadmap.
 | `CAIRA_API_KEY` | Require `X-API-Key` on mutations | unset |
 | `CAIRA_ALLOWED_ORIGINS` | CORS allowlist | localhost:3000 |
 | `CAIRA_ALLOW_REAL_ACTIONS` | Enable real containment | `false` |
+| `CAIRA_ACTION_ADAPTER` | `dry_run` or `webhook` | `dry_run` |
+| `CAIRA_WEBHOOK_URL` | HTTPS containment endpoint | unset |
+| `CAIRA_WEBHOOK_SECRET` | HMAC signing secret | unset |
+| `CAIRA_WEBHOOK_TIMEOUT` | Webhook timeout (seconds) | `5` |
+| `CAIRA_WEBHOOK_RETRIES` | Retries on 5xx/connection errors | `2` |
 | `CAIRA_RETENTION_DAYS` | Operational retention window | `90` |
 | `CAIRA_LOG_FORMAT` | `json` or `text` | `json` |
 
@@ -92,7 +113,9 @@ containment actions.
 | Hallucinated or overconfident verdict | Computed confidence only; LLM confidence quarantined |
 | Evidence poisoning / single-source bias | Trust weights, independence groups, corroboration bonus, conflict pull-to-0.5 |
 | Over-broad containment | Confidence gate, approval gate, blast-radius calculation, simulation default |
-| Replay / double execution | Per-action idempotency keys, unique execution records |
+| Adapter replay or duplicate side effects | Per-action idempotency keys reserved before the external call |
+| Adapter exfiltration / SSRF | HTTPS-only outside localhost, no redirects, no embedded credentials, capped response |
+| Adapter tampering | HMAC-SHA256 request signature and secret kept in environment |
 | Audit tampering | Append-only triggers, hash chain verification |
 | Privilege misuse | Roles (`analyst`, `tier2`, `admin`, `agent`) with per-action permissions |
 | Data leakage | API-key gate, CORS allowlist, PII redaction, retention policy |
@@ -125,8 +148,8 @@ provider compromise, and supply-chain attacks on dependencies.
 - The production investigation path still depends on an external LLM; the
   evaluation harness intentionally uses a deterministic tool-based pipeline, so
   prompt-following and tool-selection quality are not measured.
-- Real containment integrations are not implemented; execution is a recorded,
-  gated stub.
+- Real containment is a signed webhook or the dry-run adapter; vendor EDR and
+  firewall SDKs are intentionally out of scope.
 - Policy recalibration persists applied versions and reloads them at startup;
   switching versions is admin-only.
 - SQLite cannot enforce all PostgreSQL constraints; integration tests against
