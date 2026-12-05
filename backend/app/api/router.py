@@ -44,10 +44,24 @@ from app.services.action_policy import (
     execute_action,
     simulate_decision_action,
 )
+from app.services.identity import Actor, PermissionDenied, get_actor, require_permission
+from app.services.scenario_generator import (
+    generate_scenarios,
+    persist_scenarios,
+    scenario_manifest,
+)
 
 logger = logging.getLogger(__name__)
 
 api_router = APIRouter(prefix="/api")
+
+
+def _authorize(actor: Actor, permission: str) -> None:
+    """Translate a role violation into an HTTP 403."""
+    try:
+        require_permission(actor, permission)
+    except PermissionDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
 
 # --- ALERTS ENDPOINTS ---
 @api_router.post("/alerts/ingest", response_model=AlertResponse, status_code=status.HTTP_201_CREATED)
@@ -150,8 +164,9 @@ def get_incident_detail(incident_id: str, db: Session = Depends(get_db)):
 
 @api_router.post("/incidents/{alert_id_str}/actions/simulate")
 def simulate_incident_action(
-    alert_id_str: str, payload: ActionRequest, db: Session = Depends(get_db)
+    alert_id_str: str, payload: ActionRequest, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)
 ):
+    _authorize(actor, "action:simulate")
     alert = db.query(Alert).filter(Alert.alert_id == alert_id_str).first()
     if not alert:
         raise HTTPException(status_code=404, detail="Alert not found")
@@ -171,8 +186,9 @@ def simulate_incident_action(
 
 @api_router.post("/incidents/{alert_id_str}/actions/execute")
 def execute_incident_action(
-    alert_id_str: str, payload: ActionRequest, db: Session = Depends(get_db)
+    alert_id_str: str, payload: ActionRequest, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)
 ):
+    _authorize(actor, "action:execute")
     alert = db.query(Alert).filter(Alert.alert_id == alert_id_str).first()
     if not alert:
         raise HTTPException(status_code=404, detail="Alert not found")
@@ -192,10 +208,11 @@ def execute_incident_action(
 
 # --- INVESTIGATION PIPELINE ---
 @api_router.post("/incidents/{alert_id_str}/investigate")
-def investigate_incident(alert_id_str: str, req: InvestigationRequest = InvestigationRequest(), db: Session = Depends(get_db)):
+def investigate_incident(alert_id_str: str, req: InvestigationRequest = InvestigationRequest(), db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
     """
     Runs the step-by-step evidence-gated investigation pipeline for an incident.
     """
+    _authorize(actor, "investigation:run")
     start_time = time.time()
     try:
         # Always use production path (test mode is test-only)
@@ -497,19 +514,21 @@ def get_tier2_queue(db: Session = Depends(get_db)):
 
 
 @api_router.post("/tier2/{alert_id}/claim")
-def claim_tier2_alert(alert_id: str, payload: FeedbackClaim, db: Session = Depends(get_db)):
+def claim_tier2_alert(alert_id: str, payload: FeedbackClaim, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "feedback:claim")
     try:
-        row = claim_alert(db, alert_id, payload.analyst)
+        row = claim_alert(db, alert_id, payload.analyst or actor.name)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return _feedback_dict(row)
 
 
 @api_router.post("/tier2/{alert_id}/resolve")
-def resolve_tier2_alert(alert_id: str, payload: FeedbackResolve, db: Session = Depends(get_db)):
+def resolve_tier2_alert(alert_id: str, payload: FeedbackResolve, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "feedback:resolve")
     try:
         row = resolve_alert(
-            db, alert_id, payload.analyst, payload.verdict, payload.rationale
+            db, alert_id, payload.analyst or actor.name, payload.verdict, payload.rationale
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -522,7 +541,8 @@ def get_feedback(db: Session = Depends(get_db)):
 
 
 @api_router.post("/feedback/recalibrate")
-def recalibrate_policy(apply: bool = False, db: Session = Depends(get_db)):
+def recalibrate_policy(apply: bool = False, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "policy:apply" if apply else "policy:preview")
     return recalibrate(db, apply=apply)
 
 
@@ -607,7 +627,8 @@ def get_scenarios(db: Session = Depends(get_db)):
     return db.query(Scenario).all()
 
 @api_router.post("/scenarios", response_model=ScenarioResponse, status_code=status.HTTP_201_CREATED)
-def create_scenario(payload: Dict[str, Any], db: Session = Depends(get_db)):
+def create_scenario(payload: Dict[str, Any], db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "scenario:create")
     s_id = f"SCN-{db.query(Scenario).count() + 1:03d}"
     sc = Scenario(
         scenario_id=s_id,
@@ -621,6 +642,29 @@ def create_scenario(payload: Dict[str, Any], db: Session = Depends(get_db)):
     db.commit()
     db.refresh(sc)
     return sc
+
+
+@api_router.post("/scenarios/generate", status_code=status.HTTP_201_CREATED)
+def generate_scenario_batch(
+    count: int = 5,
+    seed: int = 0,
+    persist: bool = True,
+    db: Session = Depends(get_db),
+    actor: Actor = Depends(get_actor),
+):
+    """Generate adversarial scenarios and optionally persist them for scoring."""
+    _authorize(actor, "scenario:generate")
+    specs = generate_scenarios(count=count, seed=seed)
+    manifest = scenario_manifest(specs)
+    manifest["actor"] = actor.as_dict()
+    if persist:
+        rows = persist_scenarios(db, specs)
+        manifest["persisted"] = [
+            {"scenario_id": row.scenario_id, "name": row.name} for row in rows
+        ]
+    else:
+        manifest["persisted"] = []
+    return manifest
 
 # --- DATABASE SCHEMA VISUALIZER ---
 @api_router.get("/schema")
