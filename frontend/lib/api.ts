@@ -150,6 +150,32 @@ export async function simulateIncidentAction(
   return res.json();
 }
 
+export async function executeIncidentAction(
+  alertId: string,
+  payload: { action: string; idempotency_key: string; approved_by?: string },
+) {
+  const res = await apiFetch(`${API_BASE}/incidents/${encodeURIComponent(alertId)}/actions/execute`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Role": "admin",
+      "X-Actor": "root@caira.local",
+    },
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
+export async function fetchActionAdapters() {
+  const res = await apiFetch(`${API_BASE}/actions/adapters`, { cache: "no-store" });
+  return res.json();
+}
+
+export async function fetchActionExecutions() {
+  const res = await apiFetch(`${API_BASE}/actions/executions`, { cache: "no-store" });
+  return res.json();
+}
+
 export async function fetchTier2Queue() {
   const res = await apiFetch(`${API_BASE}/tier2/queue`, { cache: "no-store" });
   return res.json();

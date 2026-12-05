@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Layers, ShieldCheck, ShieldAlert, RefreshCw } from "lucide-react";
 import {
+  executeIncidentAction,
+  fetchActionAdapters,
   fetchIncidentDetail,
   fetchIncidents,
   simulateIncidentAction,
@@ -32,6 +34,16 @@ interface ActionResult {
   reason: string;
   authorized: boolean;
   duplicate: boolean;
+  target?: string;
+  adapter?: string;
+  adapter_reference?: string;
+  error?: string;
+}
+
+interface AdapterInfo {
+  configured: string;
+  real_actions_enabled: boolean;
+  webhook_configured: boolean;
 }
 
 const SEVERITY_COLOR: Record<string, string> = {
@@ -48,6 +60,7 @@ export default function IncidentsPage() {
   const [message, setMessage] = useState("");
   const [action, setAction] = useState("ISOLATE_HOST");
   const [results, setResults] = useState<Record<string, ActionResult>>({});
+  const [adapterInfo, setAdapterInfo] = useState<AdapterInfo | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -70,6 +83,21 @@ export default function IncidentsPage() {
         console.error("Failed to load incidents:", err);
       } finally {
         if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await fetchActionAdapters();
+        if (!cancelled) setAdapterInfo(data);
+      } catch (err) {
+        console.error("Failed to load adapter status:", err);
       }
     })();
     return () => {
@@ -106,6 +134,24 @@ export default function IncidentsPage() {
     }
   };
 
+  const execute = async (alertId: string) => {
+    try {
+      const result = await executeIncidentAction(alertId, {
+        action,
+        idempotency_key: `exec-${alertId}-${action}`,
+      });
+      setResults((prev) => ({ ...prev, [alertId]: result }));
+      setMessage(
+        result.duplicate
+          ? "Replayed an existing execution (idempotency key reused)."
+          : `${result.action} ${result.status.toLowerCase()} via ${result.adapter || "adapter"}${result.adapter_reference ? ` · ${result.adapter_reference}` : ""}.`,
+      );
+      await load();
+    } catch (err) {
+      setMessage(`Execution failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    }
+  };
+
   return (
     <div style={{ maxWidth: 1100, display: "flex", flexDirection: "column", gap: 20 }}>
       <div style={{ paddingBottom: 16, borderBottom: "1px solid var(--border-subtle)" }}>
@@ -120,6 +166,14 @@ export default function IncidentsPage() {
       {message && (
         <div style={{ fontSize: 11, color: "var(--text-secondary)", background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 4, padding: "8px 12px" }}>
           {message}
+        </div>
+      )}
+
+      {adapterInfo && (
+        <div style={{ fontSize: 10, color: "var(--text-muted)", display: "flex", gap: 14, flexWrap: "wrap" }}>
+          <span>Adapter: <strong style={{ color: "var(--text-secondary)" }}>{adapterInfo.configured}</strong></span>
+          <span>Real actions: <strong style={{ color: adapterInfo.real_actions_enabled ? "#34d399" : "#fbbf24" }}>{adapterInfo.real_actions_enabled ? "ENABLED" : "disabled"}</strong></span>
+          <span>Webhook: <strong style={{ color: adapterInfo.webhook_configured ? "#34d399" : "var(--text-muted)" }}>{adapterInfo.webhook_configured ? "configured" : "not configured"}</strong></span>
         </div>
       )}
 
@@ -233,14 +287,25 @@ export default function IncidentsPage() {
                     <div key={alertId} style={{ border: "1px solid var(--border-subtle)", borderRadius: 4, padding: "8px 10px", display: "flex", flexDirection: "column", gap: 6 }}>
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                         <span style={{ fontSize: 11, fontFamily: "monospace", color: "var(--accent-blue)" }}>{alertId}</span>
-                        <button className="btn-primary" onClick={() => simulate(alertId)} style={{ fontSize: 10 }}>
-                          Simulate
-                        </button>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <button className="btn-primary" onClick={() => simulate(alertId)} style={{ fontSize: 10 }}>
+                            Simulate
+                          </button>
+                          {adapterInfo?.real_actions_enabled && (
+                            <button className="btn-secondary" onClick={() => execute(alertId)} style={{ fontSize: 10 }}>
+                              Execute
+                            </button>
+                          )}
+                        </div>
                       </div>
                       {result && (
-                        <div style={{ fontSize: 10, color: result.authorized ? "#34d399" : "#f87171", display: "flex", alignItems: "center", gap: 5 }}>
+                        <div style={{ fontSize: 10, color: result.authorized ? "#34d399" : "#f87171", display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
                           {result.authorized ? <ShieldCheck style={{ width: 11, height: 11 }} /> : <ShieldAlert style={{ width: 11, height: 11 }} />}
                           {result.status} · {result.blast_radius} blast radius · {result.reversible ? "reversible" : "irreversible"}
+                          {result.target ? ` · target ${result.target}` : ""}
+                          {result.adapter ? ` · ${result.adapter}` : ""}
+                          {result.adapter_reference ? ` · ${result.adapter_reference}` : ""}
+                          {result.error ? ` · ${result.error}` : ""}
                           {result.reason ? ` · ${result.reason}` : ""}
                         </div>
                       )}
