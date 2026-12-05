@@ -113,7 +113,9 @@ provider compromise, and supply-chain attacks on dependencies.
   labelled `synthetic: false` and `metric_source: executed_investigation_pipeline`.
 - `GET /api/evaluation/calibration` reports Brier score, ECE, and reliability
   bins. `POST /api/feedback/recalibrate` searches thresholds against resolved
-  analyst verdicts and reports before/after agreement.
+  analyst verdicts and reports before/after agreement. Applied versions are
+  persisted in `confidence_policy_versions`, reloaded at startup, and can be
+  listed or switched through `/api/evaluation/policy/versions`.
 - Generated adversarial scenarios (`POST /api/scenarios/generate`) cover
   injection, misleading feeds, conflicting evidence, untrusted evidence,
   missing telemetry, corroborated malice, and high-value ambiguity.
@@ -125,8 +127,8 @@ provider compromise, and supply-chain attacks on dependencies.
   prompt-following and tool-selection quality are not measured.
 - Real containment integrations are not implemented; execution is a recorded,
   gated stub.
-- Policy recalibration is in-process and resets on restart until policy
-  persistence lands.
+- Policy recalibration persists applied versions and reloads them at startup;
+  switching versions is admin-only.
 - SQLite cannot enforce all PostgreSQL constraints; integration tests against
   Postgres are opt-in via `CAIRA_POSTGRES_URL`.
 - Threshold search is a coarse grid; it maximises agreement with accumulated
