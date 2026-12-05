@@ -78,3 +78,15 @@
 - [x] Threat model, safety invariants, evaluation protocol, limitations in docs.
 
 **Acceptance:** deployable with migrations, observable per investigation, documented safety guarantees.
+
+## Phase 8 — Real action path and delivery hardening
+
+- [x] Pluggable containment adapters: safe `dry_run` default and signed generic `webhook`.
+- [x] Adapter selection, target derivation, external reference and error capture on executions.
+- [x] Idempotency preserved before any external call; failures recorded, never crash the request.
+- [x] Scenario fixtures override seeded telemetry and restore it, so evaluation matches the seeded app.
+- [x] Checked-in reproducible evaluation report and regression test for seeded runs.
+- [x] CI applies migrations and runs `alembic check`; environment example covers safety/ops variables.
+
+**Acceptance:** containment stays simulated by default, real dispatch requires explicit flags and admin role, and evaluation results are reproducible from a seeded database.
+
