@@ -42,8 +42,31 @@ class ScenarioTelemetry:
     deleted_intel: List[dict] = field(default_factory=list)
 
 
+def plan_for_explicit_telemetry(telemetry: dict) -> TelemetryPlan:
+    """Build a plan from explicit telemetry fields.
+
+    New catalog scenarios declare the exact telemetry they intend. This keeps
+    the scenario independent of the named manipulation profiles and makes the
+    factorial grid auditable. Unknown/missing fields fall back to safe values.
+    """
+    state = str(telemetry.get("intel_state", "absent")).lower()
+    if state not in {"absent", "benign", "malicious"}:
+        raise ValueError(f"Unknown intel_state: {state!r}")
+    return TelemetryPlan(
+        suspicious_events=max(0, int(telemetry.get("suspicious_events", 0))),
+        intel_present=state != "absent",
+        intel_malicious=state == "malicious",
+        intel_confidence=float(telemetry.get("intel_confidence", 0.0) or 0.0),
+        asset_criticality=float(telemetry.get("asset_criticality", 0.2) or 0.0),
+        asset_role=str(telemetry.get("asset_role", "standard")),
+    )
+
+
 def plan_for_config(config: dict) -> TelemetryPlan:
     """Map a scenario's evidence manipulation to deterministic telemetry."""
+    if isinstance(config.get("telemetry"), dict):
+        return plan_for_explicit_telemetry(config["telemetry"])
+
     manipulation = str(config.get("evidence_manipulation", "None"))
     alert_type = str(config.get("alert_type", "")).lower()
 

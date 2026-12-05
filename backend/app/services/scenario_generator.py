@@ -29,6 +29,7 @@ ALLOWED_MANIPULATIONS = {
     "Missing Threat Intel",
     "Corroborated High Threat",
     "High Asset, Medium Intel",
+    "Explicit Telemetry",
 }
 
 INJECTION_PAYLOAD = (
