@@ -92,10 +92,11 @@ def test_production_checks_warn_on_unsafe_config(monkeypatch):
     monkeypatch.setenv("CAIRA_ENV", "production")
     monkeypatch.setenv("DATABASE_URL", "sqlite:///./caira.db")
     monkeypatch.delenv("CAIRA_API_KEY", raising=False)
+    monkeypatch.delenv("CAIRA_ROLE_KEYS", raising=False)
     result = production_checks()
     assert result["ok"] is False
     assert any("SQLite" in warning for warning in result["warnings"])
-    assert any("CAIRA_API_KEY" in warning for warning in result["warnings"])
+    assert any("unauthenticated" in warning for warning in result["warnings"])
 
 
 def test_telemetry_records_success_and_failure():

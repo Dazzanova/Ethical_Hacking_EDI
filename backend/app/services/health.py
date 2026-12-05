@@ -53,10 +53,19 @@ def production_checks() -> Dict[str, Any]:
     warnings: List[str] = []
 
     if env == "production":
+        role_keys = os.getenv("CAIRA_ROLE_KEYS", "").strip()
+        api_key = os.getenv("CAIRA_API_KEY", "").strip()
         if database_url.startswith("sqlite"):
             warnings.append("SQLite is not supported for production; use PostgreSQL.")
-        if not os.getenv("CAIRA_API_KEY"):
-            warnings.append("CAIRA_API_KEY is not set; mutating endpoints are unauthenticated.")
+        if not role_keys and not api_key:
+            warnings.append(
+                "No authentication is configured; mutating endpoints are unauthenticated."
+            )
+        elif not role_keys:
+            warnings.append(
+                "CAIRA_ROLE_KEYS is not set; X-Role is trusted, so any API-key "
+                "holder can claim admin."
+            )
         if os.getenv("CAIRA_ALLOW_REAL_ACTIONS", "false").lower() == "true":
             warnings.append("CAIRA_ALLOW_REAL_ACTIONS is enabled; real containment is live.")
         if os.getenv("CAIRA_AUTO_CREATE_SCHEMA", "").lower() == "true":

@@ -12,6 +12,7 @@ from app.api.router import api_router
 from app.services.seeder import seed_database
 from app.services.audit_immutability import protect_audit_immutability
 from app.services.health import liveness, production_checks, readiness_status
+from app.services.identity import resolve_role_for_key, role_binding_enabled
 from app.services.observability import configure_logging
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,18 @@ def _resolved_cors_origins() -> list[str]:
         "http://localhost:3000,http://127.0.0.1:3000",
     )
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+
+def _safety_guard() -> str:
+    """Report the live containment posture instead of a static claim."""
+    real_actions = os.getenv("CAIRA_ALLOW_REAL_ACTIONS", "false").lower() == "true"
+    adapter = (os.getenv("CAIRA_ACTION_ADAPTER", "dry_run") or "dry_run").strip().lower()
+    if real_actions and adapter != "dry_run":
+        return (
+            f"REAL ACTIONS ENABLED — adapter={adapter}; execution remains "
+            "confidence-, approval-, and role-gated"
+        )
+    return "SIMULATION-FIRST — real actions disabled (dry-run adapter)"
 
 
 @asynccontextmanager
@@ -117,15 +130,32 @@ app.add_middleware(
 
 @app.middleware("http")
 async def enforce_api_key(request: Request, call_next):
-    """Require X-API-Key for mutating requests when CAIRA_API_KEY is configured."""
-    configured_key = os.getenv(API_KEY_ENV)
-    if configured_key and request.method not in SAFE_METHODS:
-        provided = request.headers.get("X-API-Key", "")
-        if not secrets.compare_digest(provided, configured_key):
+    """Authenticate mutating requests and bind their role.
+
+    With ``CAIRA_ROLE_KEYS`` configured, the presented key determines the role
+    and ``X-Role`` is ignored. Otherwise the shared ``CAIRA_API_KEY`` is checked
+    and roles remain a development header fallback.
+    """
+    provided = request.headers.get("X-API-Key", "")
+    mutating = request.method not in SAFE_METHODS
+
+    if role_binding_enabled():
+        role = resolve_role_for_key(provided)
+        if mutating and role is None:
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Invalid or missing API key"},
             )
+        if role is not None:
+            request.state.role = role
+    else:
+        configured_key = os.getenv(API_KEY_ENV)
+        if mutating and configured_key:
+            if not secrets.compare_digest(provided, configured_key):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid or missing API key"},
+                )
     return await call_next(request)
 
 
@@ -139,7 +169,7 @@ def root():
         "system": "CAIRA — Confidence-aware Adaptive Incident Response Agent",
         "version": "1.0.0",
         "docs": "/docs",
-        "safety_guard": "SIMULATION MODE ACTIVE — NO REAL INFRASTRUCTURE MODIFIED",
+        "safety_guard": _safety_guard(),
     }
 
 
