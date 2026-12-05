@@ -44,10 +44,10 @@
 
 ## Phase 4 — Analyst feedback and adaptation
 
-- [ ] Tier-2 queue: list, claim, resolve with verdict + rationale.
-- [ ] Feedback stored as labels tied to decision and evidence.
-- [ ] Threshold/weight recalibration job with before/after metrics.
-- [ ] "Adaptive" becomes measurable: calibration improves across feedback rounds.
+- [x] Tier-2 queue: list, claim, resolve with verdict + rationale.
+- [x] Feedback stored as labels tied to decision and evidence.
+- [x] Threshold/weight recalibration job with before/after metrics.
+- [x] "Adaptive" becomes measurable: calibration improves across feedback rounds.
 
 **Acceptance:** resolving an escalated incident changes the calibration dataset; a recalibration run produces a versioned policy and a metric delta.
 
