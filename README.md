@@ -5,7 +5,11 @@
 It enforces an **evidence-gated reasoning architecture**: instead of taking immediate automated action on raw alerts, CAIRA annotates evidence with trust levels, calculates aggregated confidence scores, makes controlled decisions against strict safety thresholds, maintains a tamper-evident SHA-256 audit trail, and benchmarks agent reliability across adversarial evaluation scenarios.
 
 > [!IMPORTANT]
-> **Safety Guarantee**: All containment actions (host isolation, IP blocking, account quarantine) within CAIRA are strictly simulated ("SIMULATION MODE — NO REAL INFRASTRUCTURE MODIFIED").
+> **Safety Guarantee**: Containment is simulation-first. The default adapter is
+> `dry_run`, and real execution stays disabled unless `CAIRA_ALLOW_REAL_ACTIONS=true`
+> **and** an admin role is supplied. Even then, every action must pass confidence,
+> approval, criticality, and blast-radius gates. See
+> [`docs/production-readiness.md`](docs/production-readiness.md).
 
 ---
 
@@ -30,8 +34,26 @@ It enforces an **evidence-gated reasoning architecture**: instead of taking imme
    - Every reasoning step, tool call, and decision is linked in a block-by-block SHA-256 hash chain with live integrity verification.
 
 5. **Adversarial Evaluation Harness**:
-   - Tests agent performance across 8 benchmark scenarios (misleading threat intel, conflicting telemetry, untrusted injection, false positives).
+   - Runs real tool-based investigations across 8 benchmark scenarios (misleading threat intel, conflicting telemetry, untrusted injection, false positives).
    - Computes EGAR (Evidence-Gated Action Rate), False Positive Containment Rate, TTFC, and compares CAIRA vs Baseline Hasty Agent.
+   - Reports `metric_source=executed_investigation_pipeline` so synthetic and executed results are not conflated.
+
+6. **Tier-2 Feedback and Policy Recalibration**:
+   - Analysts can claim and resolve escalated investigations, label outcomes, and preview a recalibration.
+   - Applying a recalibration persists a new policy version with before/after metrics and reloads it at startup.
+
+7. **Incident Correlation and Gated Containment**:
+   - Alerts sharing an entity inside a correlation window are grouped into incidents.
+   - Actions carry blast radius and reversibility, use idempotency keys, and dispatch through a `dry_run` or signed-webhook adapter.
+
+8. **Guardrails and RBAC**:
+   - Prompt-injection screening and delimited untrusted content blocks.
+   - Decision-contract validation, investigation budget with graceful fallback.
+   - Role permissions (`analyst`, `tier2`, `admin`, `agent`) with actor stamping on audit events.
+
+9. **Provenance, Audit, and Operations**:
+   - Event-sourced, hash-chained audit trail with actor and step ordering.
+   - Structured logs, telemetry, `/health` and `/ready`, retention policy, and Alembic-managed schema.
 
 ---
 
@@ -44,6 +66,8 @@ It enforces an **evidence-gated reasoning architecture**: instead of taking imme
 - `/reasoning`: Transparent math breakdown for Weighted Score vs Unweighted Score.
 - `/decisions`: Decision Center with interactive confidence gauge & simulation safeguards.
 - `/audit`: Cryptographic SHA-256 Audit Trail with live integrity verifier.
+- `/incidents`: Correlated incidents with gated simulated/real containment and adapter status.
+- `/tier2`: Tier-2 escalation queue, feedback labels, and persisted policy versions.
 - `/evaluation`: Evaluation Harness running 8 benchmark scenarios and Baseline comparison.
 - `/scenarios`: Adversarial Scenario Generator.
 - `/reports`: Formatted CSV Report Exporters for Incidents, Audits, Evaluations, and Scenarios.
@@ -58,24 +82,42 @@ It enforces an **evidence-gated reasoning architecture**: instead of taking imme
 
 ### 1. Start Backend Server (FastAPI)
 ```bash
-cd caira/backend
-# Create virtual environment (if not already created)
-python3 -m venv venv
+cd backend
+python3.12 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
+
+# Apply the schema (recommended). SQLite dev also auto-creates it.
+alembic upgrade head
 
 # Start FastAPI server
 uvicorn app.main:app --reload --port 8000
 ```
 *Backend API docs available at:* `http://localhost:8000/docs`
+*Readiness check:* `curl http://localhost:8000/ready`
 
 ### 2. Start Frontend App (Next.js)
 ```bash
-cd caira/frontend
+cd frontend
 npm install
 npm run dev
 ```
 *Frontend interface available at:* `http://localhost:3000`
+
+### 3. Run the Test Suites
+```bash
+# Backend (uses a disposable database)
+cd backend
+DATABASE_URL=sqlite:////tmp/caira_test.db python -m pytest -q
+DATABASE_URL=sqlite:////tmp/caira_migrations.db alembic upgrade head
+DATABASE_URL=sqlite:////tmp/caira_migrations.db alembic check
+
+# Frontend
+cd frontend
+npx tsc --noEmit
+npm run lint
+npm run build
+```
 
 ---
 
@@ -87,6 +129,8 @@ npm run dev
 4. Watch the 10-stage pipeline execute, inspect the 3 tool lookups, view trust tier badges, and examine the decision modal.
 5. Navigate to **Audit Trail** and click **Verify Audit Integrity** to recompute SHA-256 hashes across all blocks.
 6. Navigate to **Evaluation Harness** and click **Run Evaluation Suite** to compare CAIRA against the Baseline Agent.
+7. Open **Incidents**, select a correlated incident, and simulate a containment action. The adapter status shows `dry_run` and real actions stay disabled unless the execution flag and admin role are both present.
+8. Open **Tier-2** to claim an escalation, submit a feedback label, preview a threshold recalibration, and apply it as a persisted policy version.
 
 ---
 
@@ -117,6 +161,17 @@ Copy `backend/.env.example` to `backend/.env` and set the required API key for y
 | `CAIRA_API_KEY` | optional | When set, mutating API requests require `X-API-Key` |
 | `CAIRA_ALLOWED_ORIGINS` | optional | Comma-separated CORS allowlist (default `http://localhost:3000`) |
 | `CAIRA_SEED_DEMO_DATA` | optional | Seed demo data on startup (`true` by default); evaluations are never run automatically |
+| `CAIRA_ENV` | optional | `production` enables strict startup checks |
+| `CAIRA_AUTO_CREATE_SCHEMA` | optional | Disable Alembic-managed schema shortcuts; keep `false` in production |
+| `CAIRA_ALLOW_REAL_ACTIONS` | optional | Enables real containment dispatch; default `false` |
+| `CAIRA_ACTION_ADAPTER` | optional | `dry_run` (default) or `webhook` |
+| `CAIRA_WEBHOOK_URL` | webhook adapter | HTTPS endpoint receiving signed action payloads |
+| `CAIRA_WEBHOOK_SECRET` | webhook adapter | HMAC-SHA256 signing secret |
+| `CAIRA_WEBHOOK_TIMEOUT` / `CAIRA_WEBHOOK_RETRIES` | optional | Timeout seconds (default `5`) and retries on 5xx (default `2`) |
+| `CAIRA_MALICIOUS_THRESHOLD` / `CAIRA_UNCERTAIN_THRESHOLD` | optional | Policy thresholds (defaults `0.75` / `0.40`) |
+| `CAIRA_TRUST_WEIGHT_VERIFIED` / `_CORROBORATED` / `_UNTRUSTED` | optional | Trust weights (defaults `1.0` / `0.6` / `0.2`) |
+| `CAIRA_LOG_LEVEL` / `CAIRA_LOG_FORMAT` | optional | Logging controls; logs are JSON unless `CAIRA_LOG_FORMAT=text` |
+| `CAIRA_RETENTION_DAYS` | optional | Operational retention window (default `90`) |
 
 The app will **fail fast** at startup if the required API key for the configured provider is missing — no silent fallbacks.
 
