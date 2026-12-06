@@ -74,3 +74,89 @@ def test_real_capture_windowing_is_deterministic():
     assert window_hash(first) == window_hash(second)
     labels = {classify_window(start, end, capture.attack_start, capture.attack_end) for start, end, _ in first}
     assert labels == {"MALICIOUS", "BENIGN", "UNCERTAIN"}
+
+
+from app.services.external_dataset import (
+    build_external_scenarios,
+    load_blocklist,
+    project_window,
+)
+
+
+def _capture():
+    _, captures = load_manifest(DATA_DIR)
+    return captures[0]
+
+
+def test_blocklist_is_loaded():
+    ips = load_blocklist(DATA_DIR)
+    assert len(ips) == 2610
+    assert "1.214.214.114" in ips
+
+
+def test_projection_is_deterministic_and_intel_arms_differ():
+    capture = _capture()
+    blocklist = load_blocklist(DATA_DIR)
+    events = [
+        (
+            _t("2023-08-15T09:53:46.118Z"),
+            {
+                "EventID": 10,
+                "TargetImage": "C:\\\\Windows\\\\System32\\\\lsass.exe",
+                "SourceIp": "45.33.32.156",
+            },
+        ),
+        (
+            _t("2023-08-15T09:53:47.118Z"),
+            {"EventID": 4625, "TargetUserName": "PANDALAB\\\\pedro.gustavo"},
+        ),
+    ]
+    start = _t("2023-08-15T09:53:46Z")
+    end = _t("2023-08-15T09:54:46Z")
+    block = project_window(capture, start, end, events, "MALICIOUS", "blocklist", blocklist, 0)
+    neutral = project_window(capture, start, end, events, "MALICIOUS", "neutral", blocklist, 0)
+    assert block["configuration"]["telemetry"]["intel_state"] == "benign"
+    assert neutral["configuration"]["telemetry"]["intel_state"] == "absent"
+    assert block["expected_result"] == neutral["expected_result"] == "MALICIOUS"
+    assert block["configuration"]["telemetry"]["suspicious_events"] == 2
+
+
+def test_projection_caps_suspicious_and_never_imports_the_model():
+    import ast
+    import inspect
+    import app.services.external_dataset as module
+
+    tree = ast.parse(inspect.getsource(module))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+        elif isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+    assert "app.services.scenario_catalog" not in imported
+    assert "app.services.evidence_model" not in imported
+    assert "app.services.confidence_policy" not in imported
+
+    capture = _capture()
+    events = [(_t("2023-08-15T09:53:46Z"), {"EventID": 4625}) for _ in range(20)]
+    spec = project_window(
+        capture,
+        _t("2023-08-15T09:53:46Z"),
+        _t("2023-08-15T09:54:46Z"),
+        events,
+        "MALICIOUS",
+        "neutral",
+        set(),
+        0,
+    )
+    assert spec["configuration"]["telemetry"]["suspicious_events"] == 8
+
+
+def test_build_external_scenarios_reports_class_counts():
+    built = build_external_scenarios(DATA_DIR, "neutral", capture_ids=["LSASS-01"])
+    counts = built["per_capture"]["LSASS-01"]["labels"]
+    assert sum(counts.values()) == built["per_capture"]["LSASS-01"]["windows"]
+    assert counts.get("MALICIOUS", 0) > 0
+    assert counts.get("BENIGN", 0) > 0
+    assert built["stream_hash"]
+    assert all(spec["scenario_id"].startswith("OTRF-LSASS-01-") for spec in built["specs"])

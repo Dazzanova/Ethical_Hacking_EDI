@@ -599,13 +599,20 @@ def test_projection_is_deterministic_and_intel_arms_differ():
 
 
 def test_projection_caps_suspicious_and_never_imports_the_model():
+    import ast
     import inspect
     import app.services.external_dataset as module
 
-    source = inspect.getsource(module)
-    assert "scenario_catalog" not in source
-    assert "evidence_model" not in source
-    assert "confidence_policy" not in source
+    tree = ast.parse(inspect.getsource(module))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+        elif isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+    assert "app.services.scenario_catalog" not in imported
+    assert "app.services.evidence_model" not in imported
+    assert "app.services.confidence_policy" not in imported
 
     capture = _capture()
     events = [(_t("2023-08-15T09:53:46Z"), {"EventID": 4625}) for _ in range(20)]

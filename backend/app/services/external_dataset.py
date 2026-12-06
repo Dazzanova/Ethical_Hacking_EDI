@@ -7,7 +7,9 @@ from the frozen manifest; this module must not import ``scenario_catalog``,
 """
 
 import hashlib
+import ipaddress
 import json
+import re
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -167,3 +169,213 @@ def window_hash(
     ]
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+SUSPICIOUS_EVENT_IDS = {"4625", "4648", "4672", "4720", "8", "10", "25"}
+SUSPICIOUS_TERMS = (
+    "lsass",
+    "mimikatz",
+    "procdump",
+    "comsvcs",
+    "minidump",
+    "sekurlsa",
+    "meterpreter",
+    "psexec",
+    "secretsdump",
+    "ntdsutil",
+    "ntds.dit",
+    "vssadmin",
+    "certutil",
+    "bitsadmin",
+)
+IP_PATTERN = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+
+def load_blocklist(data_dir: Path = DATA_DIR) -> set:
+    manifest = json.loads((data_dir / "manifest.json").read_text())
+    entry = manifest["blocklist"]
+    path = data_dir / entry["file"]
+    actual = _sha256(path)
+    if actual != entry["sha256"]:
+        raise ValueError(f"Blocklist hash mismatch: {actual} != {entry['sha256']}")
+    return {
+        line.strip()
+        for line in path.read_text().splitlines()
+        if line.strip() and not line.startswith("#")
+    }
+
+
+def _event_text(event: Dict[str, Any]) -> str:
+    return json.dumps(event, sort_keys=True).lower()
+
+
+def _ip_allowed(value: str) -> bool:
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return not (
+        address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_unspecified
+        or address.is_reserved
+    )
+
+
+def _external_ips(event: Dict[str, Any]) -> List[str]:
+    seen = []
+    for value in IP_PATTERN.findall(json.dumps(event)):
+        if _ip_allowed(value):
+            seen.append(value)
+    return seen
+
+
+def suspicious_event_count(events) -> int:
+    count = 0
+    for _, event in events:
+        if str(event.get("EventID")) in SUSPICIOUS_EVENT_IDS:
+            count += 1
+            continue
+        text = _event_text(event)
+        if any(term in text for term in SUSPICIOUS_TERMS):
+            count += 1
+    return count
+
+
+def _dominant(values: Sequence[str], fallback: str) -> str:
+    counts: Dict[str, int] = {}
+    for value in values:
+        if value:
+            counts[value] = counts.get(value, 0) + 1
+    if not counts:
+        return fallback
+    return max(counts.items(), key=lambda item: (item[1], item[0]))[0]
+
+
+def project_window(
+    capture: Capture,
+    window_start: datetime,
+    window_end: datetime,
+    events,
+    label: str,
+    intel_arm: str,
+    blocklist: set,
+    index: int,
+) -> Dict[str, Any]:
+    if label not in {"MALICIOUS", "UNCERTAIN", "BENIGN"}:
+        raise ValueError(f"Unknown external label: {label!r}")
+    if intel_arm not in {"blocklist", "neutral"}:
+        raise ValueError(f"Unknown intel arm: {intel_arm!r}")
+
+    external_ips = [ip for _, event in events for ip in _external_ips(event)]
+    intel_ip = next((ip for ip in external_ips if ip in blocklist), None)
+    if intel_ip:
+        intel_state = "malicious"
+        intel_confidence = BLOCKLIST_CONFIDENCE
+    elif intel_arm == "blocklist":
+        intel_state = "benign"
+        intel_confidence = BENIGN_INTEL_CONFIDENCE
+    else:
+        intel_state = "absent"
+        intel_confidence = 0.0
+
+    raw_suspicious = suspicious_event_count(events)
+    telemetry = {
+        "suspicious_events": min(raw_suspicious, MAX_SUSPICIOUS),
+        "intel_state": intel_state,
+        "intel_confidence": intel_confidence,
+        "asset_criticality": capture.asset_criticality,
+        "asset_role": capture.asset_role,
+    }
+
+    source_ip = intel_ip or _dominant(
+        external_ips, f"10.0.{index // 250}.{index % 250 + 1}"
+    )
+    return {
+        "scenario_id": f"OTRF-{capture.capture_id}-{intel_arm}-{index:03d}",
+        "name": f"External {capture.capture_id} window {index:03d}",
+        "category": f"External / {capture.capture_id}",
+        "expected_result": label,
+        "description": (
+            f"OTRF {capture.capture_id} 60-second telemetry window "
+            f"{window_start.isoformat()} to {window_end.isoformat()}."
+        ),
+        "configuration": {
+            "alert_type": "External Host Telemetry",
+            "source_ip": source_ip,
+            "target_asset": capture.host,
+            "evidence_manipulation": "Explicit Telemetry",
+            "telemetry": telemetry,
+            "external": {
+                "capture_id": capture.capture_id,
+                "intel_arm": intel_arm,
+                "window_start": window_start.isoformat(),
+                "window_end": window_end.isoformat(),
+                "event_count": len(events),
+                "suspicious_event_count": raw_suspicious,
+            },
+        },
+    }
+
+
+def stream_hash(specs: Sequence[Dict[str, Any]], intel_arm: str) -> str:
+    canonical = json.dumps(
+        {"intel_arm": intel_arm, "specs": list(specs)},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def build_external_scenarios(
+    data_dir: Path = DATA_DIR,
+    intel_arm: str = "neutral",
+    capture_ids: Optional[Sequence[str]] = None,
+    window_seconds: int = WINDOW_SECONDS,
+) -> Dict[str, Any]:
+    manifest, captures = load_manifest(data_dir)
+    blocklist = load_blocklist(data_dir)
+    wanted = set(capture_ids) if capture_ids else None
+    specs: List[Dict[str, Any]] = []
+    per_capture: Dict[str, Any] = {}
+    for capture in captures:
+        if wanted is not None and capture.capture_id not in wanted:
+            continue
+        windows = build_windows(
+            list(iter_events(capture, data_dir)), window_seconds=window_seconds
+        )
+        counts = {"MALICIOUS": 0, "UNCERTAIN": 0, "BENIGN": 0}
+        for index, (start, end, events) in enumerate(windows):
+            label = classify_window(
+                start, end, capture.attack_start, capture.attack_end
+            )
+            counts[label] += 1
+            specs.append(
+                project_window(
+                    capture,
+                    start,
+                    end,
+                    events,
+                    label,
+                    intel_arm,
+                    blocklist,
+                    index,
+                )
+            )
+        per_capture[capture.capture_id] = {
+            "windows": len(windows),
+            "labels": counts,
+            "attack_start": capture.attack_start.isoformat(),
+            "attack_end": capture.attack_end.isoformat(),
+        }
+    return {
+        "intel_arm": intel_arm,
+        "window_seconds": window_seconds,
+        "specs": specs,
+        "per_capture": per_capture,
+        "stream_hash": stream_hash(specs, intel_arm),
+        "blocklist_size": len(blocklist),
+        "manifest_captures": len(manifest["captures"]),
+    }
