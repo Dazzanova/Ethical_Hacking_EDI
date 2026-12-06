@@ -139,6 +139,7 @@ npm run build
 
 ## Documentation
 
+- [`docs/thesis/caira-thesis-chapter.md`](docs/thesis/caira-thesis-chapter.md) — full thesis chapter: evidence-gated design, frozen evaluation method, bounded results, and threats to validity.
 - [`docs/evaluation-results.md`](docs/evaluation-results.md) — original 8-scenario benchmark, calibration, and limitations.
 - [`docs/evaluation-phase1.md`](docs/evaluation-phase1.md) — frozen 80-scenario catalog, six-arm ablation, uncertainty intervals, and LLM-path evaluation.
 - [`docs/evaluation-drift.md`](docs/evaluation-drift.md) — time-ordered drift stream, safety-first recalibration, feedback-bias arms, alarms, and rollback limits.
