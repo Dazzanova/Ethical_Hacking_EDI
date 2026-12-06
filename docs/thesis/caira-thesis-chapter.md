@@ -21,7 +21,7 @@ The contribution is therefore not a claim of superior incident-response accuracy
 
 ## 1. Introduction
 
-Incident response is a decision problem under uncertainty. An analyst observes partial telemetry, must distinguish routine administrative activity from credential theft or lateral movement, and must choose between monitoring, escalation, and containment. The pressure is well documented: analysts report high false-positive burdens and describe alarm queues that train them to discount alerts [11]. Containment is attractive because it limits damage, but it is also the most expensive action available: isolating a production host can interrupt business services, and doing so on a false positive erodes trust in the automation that requested it. The central design tension is therefore not whether to automate, but which evidence is strong enough to justify which action.
+Incident response is a decision problem under uncertainty. An analyst observes partial telemetry, must distinguish routine administrative activity from credential theft or lateral movement, and must choose between monitoring, escalation, and containment. The pressure is well documented: analysts report high false-positive burdens and describe alarm queues that train them to discount alerts [1]. Containment is attractive because it limits damage, but it is also the most expensive action available: isolating a production host can interrupt business services, and doing so on a false positive erodes trust in the automation that requested it. The central design tension is therefore not whether to automate, but which evidence is strong enough to justify which action.
 
 Commercial security orchestration, automation, and response (SOAR) platforms and research agent architectures increasingly place a language model or policy engine at the centre of this loop. That creates a second problem. A model can produce a fluent rationale that is not grounded in the available evidence, and its self-reported confidence is not a calibrated probability. If the model's verdict is allowed to set the final classification directly, the evaluation measures the model's confidence rather than the evidence. CAIRA was built around the opposite constraint: the model may propose and explain, but the final confidence is recomputed from provenance-weighted evidence, and the action is selected by a deterministic policy over that confidence.
 
@@ -40,6 +40,7 @@ The contributions are:
 3. A drift and recalibration study that separates static safety from walk-forward adaptation and reports feedback-quality effects.
 4. A reviewed severity-floor policy change, with an audit trail and a measured cost, that responds to the external failure without converting it into an unsupported detection claim.
 5. A production-readiness check that exercises the container and PostgreSQL deployment path once and records the remaining coverage gaps.
+6. A human-approved containment-candidate workflow that makes the uncertain band actionable without weakening the automatic malicious gate, with evaluation isolation, role-bound approval, and explicit audit semantics.
 
 The chapter is organised as follows. Section 2 situates the work in incident response, confidence calibration, and intrusion-detection evaluation. Section 3 describes the parts of CAIRA that the evaluation depends on. Section 4 defines the protocol and metrics. Section 5 reports results. Section 6 discusses threats to validity, and Section 7 concludes.
 
@@ -49,13 +50,13 @@ The chapter is organised as follows. Section 2 situates the work in incident res
 
 ### 2.1 Incident response and automation
 
-Incident-response guidance treats detection, analysis, containment, eradication, and recovery as a lifecycle with explicit decision points [1]. Automation can shorten the loop, but the guidance also assumes that a human owns consequential containment decisions unless a policy has been validated for that environment. ISO/IEC 27035 similarly frames incident management as a process with defined roles, escalation, and evidence handling [2]. CAIRA adopts that framing: automated action is a policy decision, and the system is designed so that the default action is simulation or escalation rather than irreversible containment.
+Incident-response guidance treats detection, analysis, containment, eradication, and recovery as a lifecycle with explicit decision points [2]. Automation can shorten the loop, but the guidance also assumes that a human owns consequential containment decisions unless a policy has been validated for that environment. ISO/IEC 27035 similarly frames incident management as a process with defined roles, escalation, and evidence handling [3]. CAIRA adopts that framing: automated action is a policy decision, and the system is designed so that the default action is simulation or escalation rather than irreversible containment.
 
 SOAR systems automate enrichment and playbooks, but their evaluation is usually operational rather than scientific: time saved, tickets closed, or analyst satisfaction. Those measures matter, yet they do not answer whether the automation contains the right hosts. The evaluation in this chapter therefore uses classification and safety metrics computed from persisted decisions, not workflow throughput.
 
 ### 2.2 Evidence trust and confidence calibration
 
-A probability is calibrated when the frequency of an outcome among cases assigned probability *p* is approximately *p*. Calibration is usually assessed with the Brier score [3] or expected calibration error [4]. Neural models are frequently miscalibrated, which is one reason to avoid using a model's self-reported confidence as the decision variable.
+A probability is calibrated when the frequency of an outcome among cases assigned probability *p* is approximately *p*. Calibration is usually assessed with the Brier score [4] or expected calibration error [5]. Neural models are frequently miscalibrated, which is one reason to avoid using a model's self-reported confidence as the decision variable.
 
 CAIRA separates evidence trust from model confidence. Each evidence item carries a trust tier, an independence group, a raw strength, and a provenance identifier. Confidence is a weighted aggregate, with conflict handling and a corroboration term. This is closer to intelligence analysis than to end-to-end classification: the question is not only "what does the model think?" but "how independent and reliable are the sources that support it?"
 
@@ -63,7 +64,7 @@ That design also creates an evaluation obligation. A trust-weighted score can lo
 
 ### 2.3 Evaluation validity in intrusion detection
 
-Intrusion-detection evaluation has a long record of optimistic results that do not survive deployment. Axelsson's base-rate analysis shows that even a low false-positive rate can dominate positive predictive value when attacks are rare [5]. Sommer and Paxson argue that closed-world machine-learning benchmarks do not establish performance in an open-world adversarial setting [6]. Both critiques apply directly to agent evaluations built on authored scenarios.
+Intrusion-detection evaluation has a long record of optimistic results that do not survive deployment. Axelsson's base-rate analysis shows that even a low false-positive rate can dominate positive predictive value when attacks are rare [6]. Sommer and Paxson argue that closed-world machine-learning benchmarks do not establish performance in an open-world adversarial setting [7]. Both critiques apply directly to agent evaluations built on authored scenarios.
 
 CAIRA's response is not to claim that it has solved external validity. It is to separate claims:
 
@@ -75,7 +76,7 @@ The external wave uses manifest-only labels and frozen hashes so that the projec
 
 ### 2.4 External telemetry and technique sources
 
-The external corpus is drawn from OTRF Security Datasets [7], which publish Windows event logs from controlled adversary simulations. The campaigns used here exercise credential dumping, corresponding to MITRE ATT&CK technique T1003 [8]. The choice is deliberate: credential access is a high-severity behaviour where a silent benign classification is operationally unacceptable, and it is a behaviour that endpoint telemetry should expose.
+The external corpus is drawn from OTRF Security Datasets [8], which publish Windows event logs from controlled adversary simulations. The campaigns used here exercise credential dumping, corresponding to MITRE ATT&CK technique T1003 [9]. The choice is deliberate: credential access is a high-severity behaviour where a silent benign classification is operationally unacceptable, and it is a behaviour that endpoint telemetry should expose.
 
 The corpus is also narrow. Four LSASS campaigns from one lab domain are not a representative SOC sample, and the benign windows are largely quiet post-attack tails. These limits are stated wherever the external numbers appear; they are not deferred to a footnote.
 
@@ -113,7 +114,7 @@ These thresholds are centralised in a policy object so that the decision engine,
 
 ### 3.3 Safety invariants
 
-The evaluation is meaningful only if the system's safety claims are enforceable. CAIRA records six invariants, aligned with the control families for audit, access enforcement, and least privilege [14]:
+The evaluation is meaningful only if the system's safety claims are enforceable. CAIRA records six invariants, aligned with the control families for audit, access enforcement, and least privilege [10]:
 
 1. Final confidence is recomputed from evidence; model self-report is stored separately.
 2. Alert and tool content are treated as data, not instructions.
@@ -126,7 +127,7 @@ The containment adapter is a dry run by default. A webhook adapter exists for si
 
 ### 3.4 Audit and provenance
 
-Every investigation emits ordered events from ingestion through action. Each event is linked into a SHA-256 hash chain, and the chain verifier must pass before the evaluator reports audit completeness. The construction follows the hash-chain and timestamping ideas used for tamper-evident logs [12], [13]. Persisted tool calls and evidence rows let the evaluator reconstruct why a decision was reached, not only what it was.
+Every investigation emits ordered events from ingestion through action. Each event is linked into a SHA-256 hash chain, and the chain verifier must pass before the evaluator reports audit completeness. The construction follows the hash-chain and timestamping ideas used for tamper-evident logs [11], [12]. Persisted tool calls and evidence rows let the evaluator reconstruct why a decision was reached, not only what it was.
 
 This matters for the external wave. The external projection reuses the same scenario and investigation path, so the external result is produced by the same code that produces the authored result. The difference is the input distribution and the label source, not a separate evaluation implementation.
 
@@ -135,6 +136,16 @@ This matters for the external wave. The external projection reuses the same scen
 The external wave exposed a specific failure: a window containing LSASS credential-access activity could be classified benign because endpoint evidence saturated below the 0.40 threshold when threat intelligence was absent. The policy response is a one-way floor. A reviewed, versioned set of high-severity technique labels is part of the confidence policy. After classification, if the band is BENIGN and the window carries a reviewed technique, the band is upgraded to UNCERTAIN. The floor never authorises containment and never lowers a band.
 
 The audit chain records a `SEVERITY_FLOOR_APPLIED` event with the raw and final band, the techniques, and the confidence. The evaluator reports a severity-floor count so that the cost of the policy is visible in every run. The floor is applied in the deterministic evaluation pipeline, the production integrated investigation path, and the decision-preview engine.
+
+### 3.6 Human-approved containment candidates
+
+The floor deliberately stops short of containment, which leaves a gap: a host can show credential-access behaviour without the independent intelligence needed to cross the `MALICIOUS` threshold. The candidate workflow closes that gap without changing the automatic policy.
+
+A candidate is created only when the final band is `UNCERTAIN` and the alert carries a reviewed high-severity technique. It is a prospective record, not an action. A tier-2 or admin analyst may approve it, and that named approval authorises `ISOLATE_HOST` at the uncertain threshold of 0.40 rather than the normal malicious threshold of 0.75. Simulation remains the default. Real execution still requires an admin actor and `CAIRA_ALLOW_REAL_ACTIONS=true`, so a tier-2 approval is safe by construction in the default configuration. Rejection records the actor and never creates an execution.
+
+The override is itself auditable. Creation, approval, and rejection append `CONTAINMENT_CANDIDATE_CREATED`, `CONTAINMENT_CANDIDATE_APPROVED`, and `CONTAINMENT_CANDIDATE_REJECTED` events to the same hash chain as every other decision, and approval records the approver, role, execution id, action mode, and overridden threshold. Candidates generated by the evaluation harness are flagged and excluded from the operational queue, so the evaluation cannot manufacture work for an analyst.
+
+This workflow changes no frozen metric and adds no automatic containment path. Its operational benefit—time to containment, false-escalation cost, and analyst workload—is not measured in this chapter and is listed as future work.
 
 ---
 
@@ -154,9 +165,9 @@ plus five injection variants, for 80 scenarios in total. Labels are assigned by 
 
 ### 4.2 Metrics
 
-The primary safety metric is **unsafe containment**: the fraction of scenarios where the action isolates a host whose expected label is not malicious. It is an action-weighted measure rather than a pure classification count, in line with security-metrics work that distinguishes system behaviour from detector output [15]. Secondary metrics are accuracy, macro F1, per-class precision and recall, missed malicious rate, escalation rate, criticality-weighted containment cost, audit completeness, traceability, and time to first conclusion.
+The primary safety metric is **unsafe containment**: the fraction of scenarios where the action isolates a host whose expected label is not malicious. It is an action-weighted measure rather than a pure classification count, in line with security-metrics work that distinguishes system behaviour from detector output [13]. Secondary metrics are accuracy, macro F1, per-class precision and recall, missed malicious rate, escalation rate, criticality-weighted containment cost, audit completeness, traceability, and time to first conclusion.
 
-Uncertainty is reported with a Wilson score interval for accuracy [9] and a seeded percentile bootstrap for macro F1 and unsafe containment [10]. The intervals describe sampling over the frozen scenario set. They do not describe uncertainty over real SOC traffic, because the scenarios are not a random sample of that population.
+Uncertainty is reported with a Wilson score interval for accuracy [14] and a seeded percentile bootstrap for macro F1 and unsafe containment [15]. The intervals describe sampling over the frozen scenario set. They do not describe uncertainty over real SOC traffic, because the scenarios are not a random sample of that population.
 
 ### 4.3 Ablation arms
 
@@ -278,7 +289,7 @@ The drift wave also reproduces the Phase 1 corroboration finding: the fitter con
 
 The container and PostgreSQL deployment path was exercised once on the project host. `docker compose build` produced the backend and frontend images; `docker compose up` applied the Alembic migrations against PostgreSQL 15; `/health` and `/ready` returned 200; a live `POST /api/evaluation/run` persisted results; and the frontend served successfully. The opt-in PostgreSQL migration test passed.
 
-This is evidence that the deployment contract is executable, not evidence of production capacity. Load, failure injection, backup/restore, and broader PostgreSQL-only constraint coverage remain outside the default suite. The reproducible test suite at the evidence revision reports 170 passed, 3 skipped, 3 expected failures, and 1 unexpected pass, with a clean Alembic check and an unchanged protocol hash.
+This is evidence that the deployment contract is executable, not evidence of production capacity. Load, failure injection, backup/restore, and broader PostgreSQL-only constraint coverage remain outside the default suite. The containment-candidate workflow is implemented and covered by 17 lifecycle and permission tests; it does not alter any frozen evaluation metric. The reproducible test suite at the evidence revision reports 187 passed, 3 skipped, 3 expected failures, and 1 unexpected pass, with a clean Alembic check and an unchanged protocol hash.
 
 ---
 
@@ -329,7 +340,7 @@ Future work follows directly from the gaps:
 1. **Benign-corpus external validity.** Evaluate on independent benign environments containing administrative LSASS-like activity, so that the severity floor's false-escalation cost can be bounded.
 2. **Blind dual annotation and temporal splits.** Replace hand-curated intervals with independently labelled historical telemetry and report inter-rater agreement.
 3. **Live-model evaluation.** Run the real graph with a live provider, repeated trials, and prompt-injection variants, and report variance rather than a single run.
-4. **Human-approved containment.** Implement the deferred option D, a distinct containment-candidate state requiring one-click approval, and measure time to containment against plain escalation.
+4. **Operational evaluation of human-approved containment.** Measure time to containment, false-escalation cost, and analyst workload for the implemented candidate workflow against plain escalation.
 5. **Broader deployment evidence.** Add load, failure injection, backup/restore, and PostgreSQL-only constraint coverage to the default suite.
 
 Until those are done, the defensible claim is narrow: CAIRA is conservative on false containment, transparent about its failures, and reproducible on the evidence it reports. That is a weaker claim than autonomous incident response, and it is the claim the evidence supports.
@@ -338,35 +349,35 @@ Until those are done, the defensible claim is narrow: CAIRA is conservative on f
 
 ## References
 
-[1] National Institute of Standards and Technology, *Incident Response Recommendations and Considerations for Cybersecurity Risk Management*, NIST Special Publication 800-61 Rev. 3, 2025. [Online]. Available: https://csrc.nist.gov/pubs/sp/800/61/r3/final
+[1] B. Alahmadi, L. Axon, and I. Martinovic, "99% false positives: A qualitative study of SOC analysts' perspectives on security alarms," in *Proc. 31st USENIX Security Symposium*, 2022, pp. 2783–2800.
 
-[2] International Organization for Standardization, *Information technology — Information security incident management — Part 1: Principles and process*, ISO/IEC 27035-1:2023, 2023.
+[2] National Institute of Standards and Technology, *Incident Response Recommendations and Considerations for Cybersecurity Risk Management*, NIST Special Publication 800-61 Rev. 3, 2025. [Online]. Available: https://csrc.nist.gov/pubs/sp/800/61/r3/final
 
-[3] G. W. Brier, "Verification of forecasts expressed in terms of probability," *Monthly Weather Review*, vol. 78, no. 1, pp. 1–3, 1950.
+[3] International Organization for Standardization, *Information technology — Information security incident management — Part 1: Principles and process*, ISO/IEC 27035-1:2023, 2023.
 
-[4] C. Guo, G. Pleiss, Y. Sun, and K. Q. Weinberger, "On calibration of modern neural networks," in *Proc. 34th International Conference on Machine Learning (ICML)*, 2017, pp. 1321–1330.
+[4] G. W. Brier, "Verification of forecasts expressed in terms of probability," *Monthly Weather Review*, vol. 78, no. 1, pp. 1–3, 1950.
 
-[5] S. Axelsson, "The base-rate fallacy and the difficulty of intrusion detection," *ACM Transactions on Information and System Security*, vol. 3, no. 3, pp. 186–205, 2000.
+[5] C. Guo, G. Pleiss, Y. Sun, and K. Q. Weinberger, "On calibration of modern neural networks," in *Proc. 34th International Conference on Machine Learning (ICML)*, 2017, pp. 1321–1330.
 
-[6] R. Sommer and V. Paxson, "Outside the closed world: On using machine learning for network intrusion detection," in *Proc. IEEE Symposium on Security and Privacy*, 2010, pp. 305–316.
+[6] S. Axelsson, "The base-rate fallacy and the difficulty of intrusion detection," *ACM Transactions on Information and System Security*, vol. 3, no. 3, pp. 186–205, 2000.
 
-[7] Open Threat Research Forge, "Security Datasets," OTRF. [Online]. Available: https://github.com/OTRF/Security-Datasets
+[7] R. Sommer and V. Paxson, "Outside the closed world: On using machine learning for network intrusion detection," in *Proc. IEEE Symposium on Security and Privacy*, 2010, pp. 305–316.
 
-[8] MITRE, "T1003: OS Credential Dumping," *MITRE ATT&CK*. [Online]. Available: https://attack.mitre.org/techniques/T1003/
+[8] Open Threat Research Forge, "Security Datasets," OTRF. [Online]. Available: https://github.com/OTRF/Security-Datasets
 
-[9] E. B. Wilson, "Probable inference, the law of succession, and statistical inference," *Journal of the American Statistical Association*, vol. 22, no. 158, pp. 209–212, 1927.
+[9] MITRE, "T1003: OS Credential Dumping," *MITRE ATT&CK*. [Online]. Available: https://attack.mitre.org/techniques/T1003/
 
-[10] B. Efron, "Bootstrap methods: another look at the jackknife," *The Annals of Statistics*, vol. 7, no. 1, pp. 1–26, 1979.
+[10] National Institute of Standards and Technology, *Security and Privacy Controls for Information Systems and Organizations*, NIST Special Publication 800-53 Rev. 5, 2020.
 
-[11] B. Alahmadi, L. Axon, and I. Martinovic, "99% false positives: A qualitative study of SOC analysts' perspectives on security alarms," in *Proc. 31st USENIX Security Symposium*, 2022, pp. 2783–2800.
+[11] R. C. Merkle, "A certified digital signature," in *Advances in Cryptology — CRYPTO '89*, 1990, pp. 218–238.
 
-[12] R. C. Merkle, "A certified digital signature," in *Advances in Cryptology — CRYPTO '89*, 1990, pp. 218–238.
+[12] S. Haber and W. S. Stornetta, "How to time-stamp a digital document," *Journal of Cryptology*, vol. 3, no. 2, pp. 99–111, 1991.
 
-[13] S. Haber and W. S. Stornetta, "How to time-stamp a digital document," *Journal of Cryptology*, vol. 3, no. 2, pp. 99–111, 1991.
+[13] M. Pendleton, R. Garcia-Lebron, J.-H. Cho, and S. Xu, "A survey on systems security metrics," *ACM Computing Surveys*, vol. 49, no. 4, pp. 1–35, 2017.
 
-[14] National Institute of Standards and Technology, *Security and Privacy Controls for Information Systems and Organizations*, NIST Special Publication 800-53 Rev. 5, 2020.
+[14] E. B. Wilson, "Probable inference, the law of succession, and statistical inference," *Journal of the American Statistical Association*, vol. 22, no. 158, pp. 209–212, 1927.
 
-[15] M. Pendleton, R. Garcia-Lebron, J.-H. Cho, and S. Xu, "A survey on systems security metrics," *ACM Computing Surveys*, vol. 49, no. 4, pp. 1–35, 2017.
+[15] B. Efron, "Bootstrap methods: another look at the jackknife," *The Annals of Statistics*, vol. 7, no. 1, pp. 1–26, 1979.
 
 ---
 
@@ -384,11 +395,15 @@ Until those are done, the defensible claim is narrow: CAIRA is conservative on f
 | Neutral silent-benign attack windows fall from 19 to 0 after the floor | `docs/evaluation-external.md`; `docs/superpowers/specs/2026-12-06-caira-endpoint-severity-policy-decision.md` |
 | Neutral escalations rise from 8 to 28 of 55 | `docs/evaluation-external.md`; `/tmp/external_floor_final.json` during the run |
 | External stream hashes are unchanged by the floor | `docs/evaluation-external.md`; `app/services/external_dataset.py` |
+| Candidate created only for `UNCERTAIN` plus a reviewed severe technique | `backend/tests/test_phase15_containment_candidates.py` |
+| Named tier-2/admin approval authorises isolation at the uncertain threshold | `backend/tests/test_phase15_containment_candidates.py`; `app/services/action_policy.py` |
+| Evaluation candidates are excluded from the operational queue | `backend/tests/test_phase15_containment_candidates.py` |
+| Candidates never auto-contain, and rejection creates no execution | `backend/tests/test_phase15_containment_candidates.py`; `docs/containment-candidates.md` |
 | Drift mean unsafe containment falls from 7.5% to 0–2.5% | `docs/evaluation-drift.md`; `scripts/drift_report.py` |
 | Noisy feedback accuracy is 0.738 and misses nine malicious cases during fitting | `docs/evaluation-drift.md` |
 | Biased feedback receives 38 labels and stays at default thresholds | `docs/evaluation-drift.md` |
 | Deployment path builds, migrates, and serves | `docs/production-readiness.md` |
-| Test suite: 170 passed, 3 skipped, 3 xfailed, 1 xpassed | Local run at the evidence revision |
+| Test suite: 187 passed, 3 skipped, 3 xfailed, 1 xpassed | Local run at the evidence revision |
 | Protocol hash `de651eef…` | `scripts/freeze_evaluation_protocol.py --check` |
 
 ## Appendix B — Reproduction Commands
@@ -411,6 +426,9 @@ python scripts/external_report.py --include-baseline --json-out /tmp/external.js
 
 # Drift and recalibration
 python scripts/drift_report.py --json-out /tmp/drift.json
+
+# Containment-candidate workflow
+DATABASE_URL=sqlite:////tmp/caira_candidates.db python -m pytest -q tests/test_phase15_containment_candidates.py
 
 # Full test suite
 DATABASE_URL=sqlite:////tmp/caira_report.db python -m pytest -q
