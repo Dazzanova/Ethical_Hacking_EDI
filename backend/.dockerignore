@@ -1,0 +1,14 @@
+.venv*
+venv
+__pycache__
+*.pyc
+.pytest_cache
+.mypy_cache
+.ruff_cache
+tests
+external_data
+*.db
+*.sqlite
+.env
+.env.*
+!.env.example
