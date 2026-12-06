@@ -1,37 +1,166 @@
-from fastapi import FastAPI
+import logging
+import os
+import secrets
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from app.database import engine, Base, SessionLocal
+from fastapi.responses import JSONResponse
+
+from app.database import engine, Base, SessionLocal, resolve_database_url
 from app.api.router import api_router
 from app.services.seeder import seed_database
+from app.services.audit_immutability import protect_audit_immutability
+from app.services.health import liveness, production_checks, readiness_status
+from app.services.identity import resolve_role_for_key, role_binding_enabled
+from app.services.observability import configure_logging
 
-# Create DB tables
-Base.metadata.create_all(bind=engine)
+logger = logging.getLogger(__name__)
 
-# Initialize seed data
-db_session = SessionLocal()
-try:
-    seed_database(db_session)
-finally:
-    db_session.close()
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+API_KEY_ENV = "CAIRA_API_KEY"
+
+
+def _auto_create_schema() -> bool:
+    """
+    SQLite dev uses create_all for zero-config startup. Production and
+    PostgreSQL require Alembic migrations instead.
+    """
+    explicit = os.getenv("CAIRA_AUTO_CREATE_SCHEMA")
+    if explicit is not None:
+        return explicit.strip().lower() in ("1", "true", "yes", "on")
+    if os.getenv("CAIRA_ENV", "development").lower() == "production":
+        return False
+    return resolve_database_url().startswith("sqlite")
+
+
+def _resolved_cors_origins() -> list[str]:
+    raw = os.getenv(
+        "CAIRA_ALLOWED_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000",
+    )
+    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
+
+def _safety_guard() -> str:
+    """Report the live containment posture instead of a static claim."""
+    real_actions = os.getenv("CAIRA_ALLOW_REAL_ACTIONS", "false").lower() == "true"
+    adapter = (os.getenv("CAIRA_ACTION_ADAPTER", "dry_run") or "dry_run").strip().lower()
+    if real_actions and adapter != "dry_run":
+        return (
+            f"REAL ACTIONS ENABLED — adapter={adapter}; execution remains "
+            "confidence-, approval-, and role-gated"
+        )
+    return "SIMULATION-FIRST — real actions disabled (dry-run adapter)"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Create schema for local development, or require migrations in production."""
+    configure_logging()
+    for warning in production_checks()["warnings"]:
+        logger.warning(warning, extra={"event": "startup_config_warning"})
+
+    if _auto_create_schema():
+        Base.metadata.create_all(bind=engine)
+        logger.info("schema auto-created (development mode)", extra={"event": "schema_ready"})
+    else:
+        logger.info(
+            "schema auto-create disabled; run `alembic upgrade head`",
+            extra={"event": "schema_ready"},
+        )
+
+    from sqlalchemy import inspect
+
+    if "audit_trails" in inspect(engine).get_table_names():
+        protect_audit_immutability()
+
+    # Re-install the last applied confidence policy so recalibration survives
+    # a process restart. Missing table (pre-migration) is tolerated.
+    if "confidence_policy_versions" in inspect(engine).get_table_names():
+        from app.services.policy_store import load_active_policy
+
+        policy_session = SessionLocal()
+        try:
+            active = load_active_policy(policy_session)
+            logger.info(
+                "active confidence policy loaded"
+                if active
+                else "no persisted confidence policy; using defaults",
+                extra={"event": "policy_loaded"},
+            )
+        finally:
+            policy_session.close()
+
+    seed_enabled = os.getenv("CAIRA_SEED_DEMO_DATA", "true").lower() not in (
+        "false",
+        "0",
+        "no",
+    )
+    if seed_enabled:
+        db_session = SessionLocal()
+        try:
+            seed_database(db_session)
+        finally:
+            db_session.close()
+
+    yield
+
 
 app = FastAPI(
     title="CAIRA — Confidence-aware Adaptive Incident Response Agent API",
     description="Evidence-gated AI cybersecurity incident response and evaluation platform.",
     version="1.0.0",
     docs_url="/docs",
-    redoc_url="/redoc"
+    redoc_url="/redoc",
+    lifespan=lifespan,
 )
 
-# Enable CORS for frontend integration
+# CORS is restricted to explicitly allowed origins. Credentials are disabled
+# when a wildcard origin is configured (browsers reject that combination).
+cors_origins = _resolved_cors_origins()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=cors_origins,
+    allow_credentials="*" not in cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def enforce_api_key(request: Request, call_next):
+    """Authenticate mutating requests and bind their role.
+
+    With ``CAIRA_ROLE_KEYS`` configured, the presented key determines the role
+    and ``X-Role`` is ignored. Otherwise the shared ``CAIRA_API_KEY`` is checked
+    and roles remain a development header fallback.
+    """
+    provided = request.headers.get("X-API-Key", "")
+    mutating = request.method not in SAFE_METHODS
+
+    if role_binding_enabled():
+        role = resolve_role_for_key(provided)
+        if mutating and role is None:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Invalid or missing API key"},
+            )
+        if role is not None:
+            request.state.role = role
+    else:
+        configured_key = os.getenv(API_KEY_ENV)
+        if mutating and configured_key:
+            if not secrets.compare_digest(provided, configured_key):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Invalid or missing API key"},
+                )
+    return await call_next(request)
+
+
 app.include_router(api_router)
+
 
 @app.get("/")
 def root():
@@ -40,9 +169,23 @@ def root():
         "system": "CAIRA — Confidence-aware Adaptive Incident Response Agent",
         "version": "1.0.0",
         "docs": "/docs",
-        "safety_guard": "SIMULATION MODE ACTIVE — NO REAL INFRASTRUCTURE MODIFIED"
+        "safety_guard": _safety_guard(),
     }
+
+
+@app.get("/health")
+def health():
+    return liveness()
+
+
+@app.get("/ready")
+def ready():
+    checks = readiness_status(engine)
+    status_code = 200 if checks["ready"] else 503
+    return JSONResponse(status_code=status_code, content=checks)
+
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)

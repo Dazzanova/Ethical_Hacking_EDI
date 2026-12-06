@@ -13,7 +13,8 @@ import {
   FlaskConical,
   FileText,
   Settings,
-  AlertOctagon
+  AlertOctagon,
+  UserCheck
 } from "lucide-react";
 
 const NAV_GROUPS = [
@@ -22,9 +23,11 @@ const NAV_GROUPS = [
     items: [
       { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
       { name: "Alert Ingestion", href: "/alerts", icon: ShieldAlert },
+      { name: "Incidents", href: "/incidents", icon: Layers },
       { name: "Evidence Explorer", href: "/evidence", icon: Layers },
       { name: "Agent Reasoning", href: "/reasoning", icon: BrainCircuit },
       { name: "Decision Center", href: "/decisions", icon: SlidersHorizontal },
+      { name: "Tier-2 Queue", href: "/tier2", icon: UserCheck },
       { name: "Audit Trail", href: "/audit", icon: History },
     ],
   },

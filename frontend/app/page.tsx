@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { AlertOctagon, ExternalLink, ChevronRight, Shield, Hash, BarChart3, Lock } from "lucide-react";
+import { useConfidencePolicy } from "@/lib/useConfidencePolicy";
 
 const PIPELINE_STEPS = [
   {
@@ -46,7 +47,7 @@ const CAPABILITIES = [
   {
     icon: BarChart3,
     title: "Confidence Calibration",
-    body: "Weighted trust aggregation against deterministic thresholds — ≥0.75 triggers containment, 0.40–0.74 triggers escalation, <0.40 marks benign. No fuzzy black-box outputs.",
+    body: "Weighted trust aggregation against one configurable threshold policy — the malicious band triggers containment, the uncertain band escalates, and the benign band marks the alert benign. No fuzzy black-box outputs.",
     accent: "#a78bfa",
   },
   {
@@ -64,6 +65,31 @@ const CAPABILITIES = [
 ];
 
 export default function LandingPage() {
+  const policy = useConfidencePolicy();
+  const decisionRows = [
+    {
+      band: `≥ ${policy.malicious_threshold.toFixed(2)}`,
+      cls: "MALICIOUS",
+      clsStyle: "cls-malicious",
+      action: "Simulated Containment",
+      desc: "Host isolation, IP block, session revoke (simulated)",
+    },
+    {
+      band: `${policy.uncertain_threshold.toFixed(2)} – ${Math.max(0, policy.malicious_threshold - 0.01).toFixed(2)}`,
+      cls: "UNCERTAIN",
+      clsStyle: "cls-uncertain",
+      action: "Analyst Escalation",
+      desc: "Handoff to Tier-2 analyst with evidence brief",
+    },
+    {
+      band: `< ${policy.uncertain_threshold.toFixed(2)}`,
+      cls: "BENIGN",
+      clsStyle: "cls-benign",
+      action: "Monitor Only",
+      desc: "Alert logged, no containment action initiated",
+    },
+  ];
+
   return (
     <div
       style={{
@@ -351,29 +377,7 @@ export default function LandingPage() {
             </tr>
           </thead>
           <tbody>
-            {[
-              {
-                band: "≥ 0.75",
-                cls: "MALICIOUS",
-                clsStyle: "cls-malicious",
-                action: "Simulated Containment",
-                desc: "Host isolation, IP block, session revoke (simulated)",
-              },
-              {
-                band: "0.40 – 0.74",
-                cls: "UNCERTAIN",
-                clsStyle: "cls-uncertain",
-                action: "Analyst Escalation",
-                desc: "Handoff to Tier-2 analyst with evidence brief",
-              },
-              {
-                band: "< 0.40",
-                cls: "BENIGN",
-                clsStyle: "cls-benign",
-                action: "Monitor Only",
-                desc: "Alert logged, no containment action initiated",
-              },
-            ].map((row) => (
+            {decisionRows.map((row) => (
               <tr key={row.band} className="data-row" style={{ borderBottom: "1px solid #1a1e28" }}>
                 <td style={{ padding: "10px 16px", fontFamily: "monospace", fontSize: 12, color: "var(--text-secondary)", fontWeight: 600 }}>
                   {row.band}

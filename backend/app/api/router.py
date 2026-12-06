@@ -1,26 +1,79 @@
 import json
+import os
+import time
+import logging
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models.domain import Alert, ToolCall, Evidence, Decision, AuditTrail, Scenario, Evaluation
+from app.models.domain import (
+    Alert, ToolCall, Evidence, Decision, AuditTrail, Scenario, Evaluation,
+    AssetRecord, Incident, ActionExecution,
+)
 from app.schemas.schemas import (
     AlertIngest, AlertResponse, ToolCallResponse, EvidenceResponse,
     DecisionResponse, AuditTrailResponse, ScenarioResponse, EvaluationResponse,
-    InvestigationRequest
+    InvestigationRequest, FeedbackClaim, FeedbackResolve, ActionRequest
 )
 from app.services.normalizer import normalize_alert
-from app.services.tools import SimulatedLogLookup, SimulatedThreatIntel, SimulatedAssetCriticality
 from app.services.trust_engine import assign_trust_tier
 from app.services.confidence_engine import calculate_confidence
 from app.services.decision_engine import evaluate_decision
 from app.services.audit_engine import verify_audit_chain, create_audit_entry, GENESIS_HASH
-from app.services.investigation import run_investigation_pipeline
+from app.services.investigation_integrated import run_investigation_pipeline_integrated
+from app.services.investigation import run_investigation_pipeline as run_investigation_pipeline_old
 from app.services.evaluator import run_evaluation_harness
+from app.services.calibration import build_calibration_report
+from app.services.decision import thresholds as confidence_thresholds
+from app.services.feedback import (
+    claim_alert,
+    list_feedback,
+    recalibrate,
+    resolve_alert,
+    tier2_queue,
+)
+from app.services.tools import log_lookup, threat_intel_lookup, asset_criticality_lookup
+from app.services.containment.registry import (
+    ADAPTER_NAMES,
+    configured_adapter_name,
+)
+from app.services.incidents import (
+    correlate_alert,
+    incident_alerts,
+    list_incidents,
+)
+from app.services.action_policy import (
+    execute_action,
+    simulate_decision_action,
+)
+from app.services.identity import Actor, PermissionDenied, get_actor, require_permission
+from app.services.observability import investigation_span, metrics
+from app.services.policy_store import (
+    activate_policy_version,
+    active_policy_version,
+    list_policy_versions,
+    load_active_policy,
+)
+from app.services.privacy import redact_payload, retention_report
+from app.services.scenario_generator import (
+    generate_scenarios,
+    persist_scenarios,
+    scenario_manifest,
+)
+
+logger = logging.getLogger(__name__)
 
 api_router = APIRouter(prefix="/api")
+
+
+def _authorize(actor: Actor, permission: str) -> None:
+    """Translate a role violation into an HTTP 403."""
+    try:
+        require_permission(actor, permission)
+    except PermissionDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
 
 # --- ALERTS ENDPOINTS ---
 @api_router.post("/alerts/ingest", response_model=AlertResponse, status_code=status.HTTP_201_CREATED)
@@ -28,7 +81,7 @@ def ingest_alert(payload: AlertIngest, db: Session = Depends(get_db)):
     """
     Ingests a raw or heterogeneous SOC alert payload, normalizes it, and saves it.
     """
-    data = payload.dict()
+    data = payload.model_dump()
     if payload.raw_payload:
         data.update(payload.raw_payload)
     
@@ -43,6 +96,10 @@ def ingest_alert(payload: AlertIngest, db: Session = Depends(get_db)):
     db.add(alert)
     db.commit()
     db.refresh(alert)
+    try:
+        correlate_alert(db, alert)
+    except Exception:
+        logger.exception("Incident correlation failed for %s", alert.alert_id)
     return alert
 
 @api_router.get("/alerts", response_model=List[AlertResponse])
@@ -67,14 +124,178 @@ def get_alert_detail(alert_id_str: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Alert not found")
     return alert
 
+# --- INCIDENTS, CORRELATION, AND GATED ACTIONS ---
+def _incident_dict(incident: Incident) -> dict:
+    return {
+        "incident_id": incident.incident_id,
+        "title": incident.title,
+        "entity_key": incident.entity_key,
+        "severity": incident.severity,
+        "status": incident.status,
+        "first_seen": incident.first_seen,
+        "last_seen": incident.last_seen,
+        "alert_count": incident.alert_count,
+    }
+
+
+def _asset_criticality(db: Session, alert: Alert) -> float:
+    record = (
+        db.query(AssetRecord)
+        .filter(AssetRecord.user_or_asset == alert.target_asset)
+        .first()
+    )
+    return float(record.criticality) if record else 0.5
+
+
+def _latest_confidence(db: Session, alert_id: str) -> float:
+    decision = (
+        db.query(Decision)
+        .filter(Decision.alert_id == alert_id)
+        .order_by(Decision.id.desc())
+        .first()
+    )
+    return float(decision.confidence) if decision else 0.0
+
+
+@api_router.get("/incidents")
+def get_incidents(db: Session = Depends(get_db)):
+    return [_incident_dict(incident) for incident in list_incidents(db)]
+
+
+@api_router.get("/incidents/{incident_id}")
+def get_incident_detail(incident_id: str, db: Session = Depends(get_db)):
+    incident = (
+        db.query(Incident).filter(Incident.incident_id == incident_id).first()
+    )
+    if not incident:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    detail = _incident_dict(incident)
+    detail["alert_ids"] = incident_alerts(db, incident_id)
+    return detail
+
+
+@api_router.post("/incidents/{alert_id_str}/actions/simulate")
+def simulate_incident_action(
+    alert_id_str: str, payload: ActionRequest, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)
+):
+    _authorize(actor, "action:simulate")
+    alert = db.query(Alert).filter(Alert.alert_id == alert_id_str).first()
+    if not alert:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    try:
+        return simulate_decision_action(
+            db,
+            alert_id=alert_id_str,
+            action=payload.action,
+            confidence=_latest_confidence(db, alert_id_str),
+            idempotency_key=payload.idempotency_key,
+            asset_criticality=_asset_criticality(db, alert),
+            approved_by=payload.approved_by,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@api_router.post("/incidents/{alert_id_str}/actions/execute")
+def execute_incident_action(
+    alert_id_str: str, payload: ActionRequest, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)
+):
+    _authorize(actor, "action:execute")
+    alert = db.query(Alert).filter(Alert.alert_id == alert_id_str).first()
+    if not alert:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    try:
+        return execute_action(
+            db,
+            alert_id=alert_id_str,
+            action=payload.action,
+            confidence=_latest_confidence(db, alert_id_str),
+            idempotency_key=payload.idempotency_key,
+            asset_criticality=_asset_criticality(db, alert),
+            approved_by=payload.approved_by,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@api_router.get("/actions/adapters")
+def get_action_adapters(db: Session = Depends(get_db)):
+    """Configured containment adapter and its safety posture."""
+    configured = configured_adapter_name()
+    return {
+        "configured": configured,
+        "available": list(ADAPTER_NAMES),
+        "known": configured in ADAPTER_NAMES,
+        "real_actions_enabled": os.getenv("CAIRA_ALLOW_REAL_ACTIONS", "false").lower()
+        == "true",
+        "webhook_configured": bool(
+            os.getenv("CAIRA_WEBHOOK_URL") and os.getenv("CAIRA_WEBHOOK_SECRET")
+        ),
+        "executions": db.query(ActionExecution).count(),
+    }
+
+
+@api_router.get("/actions/executions")
+def get_action_executions(limit: int = 50, db: Session = Depends(get_db)):
+    rows = (
+        db.query(ActionExecution)
+        .order_by(ActionExecution.id.desc())
+        .limit(max(1, min(limit, 200)))
+        .all()
+    )
+    return [
+        {
+            "execution_id": row.execution_id,
+            "alert_id": row.alert_id,
+            "action": row.action,
+            "mode": row.mode,
+            "status": row.status,
+            "target": row.target,
+            "adapter": row.adapter,
+            "adapter_reference": row.adapter_reference,
+            "error": row.error,
+            "blast_radius": row.blast_radius,
+            "reversible": row.reversible,
+            "approved_by": row.approved_by,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        }
+        for row in rows
+    ]
+
+
 # --- INVESTIGATION PIPELINE ---
 @api_router.post("/incidents/{alert_id_str}/investigate")
-def investigate_incident(alert_id_str: str, req: InvestigationRequest = InvestigationRequest(), db: Session = Depends(get_db)):
+def investigate_incident(alert_id_str: str, req: InvestigationRequest = InvestigationRequest(), db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
     """
     Runs the step-by-step evidence-gated investigation pipeline for an incident.
     """
+    _authorize(actor, "investigation:run")
+    start_time = time.time()
     try:
-        result = run_investigation_pipeline(db, alert_id_str, scoring_method=req.scoring_method)
+        # Always use production path (test mode is test-only)
+        with investigation_span(alert_id_str) as span:
+            result = run_investigation_pipeline_integrated(
+                db, alert_id_str, scoring_method=req.scoring_method
+            )
+            elapsed = time.time() - start_time
+            span["confidence"] = result["confidence"]
+            span["classification"] = result["decision"].classification
+
+        # Log metrics for monitoring
+        logger.info(
+            "investigation complete",
+            extra={
+                "event": "investigation_complete",
+                "alert_id": alert_id_str,
+                "actor": actor.name,
+                "duration_ms": round(elapsed * 1000, 1),
+                "tools_called": len(result["evidence"]),
+                "confidence": result["confidence"],
+                "classification": result["decision"].classification,
+                "action": result["decision"].action,
+            },
+        )
+
         return {
             "status": "SUCCESS",
             "message": f"Investigation completed for {alert_id_str}.",
@@ -88,11 +309,13 @@ def investigate_incident(alert_id_str: str, req: InvestigationRequest = Investig
                 "decision_reason": result["decision"].decision_reason
             },
             "evidence_count": len(result["evidence"]),
-            "audit_id": result["audit"].audit_id
+            "audit_id": result["audit"].audit_id,
+            "elapsed_seconds": round(elapsed, 2)
         }
     except ValueError as ve:
         raise HTTPException(status_code=404, detail=str(ve))
     except Exception as e:
+        logger.error(f"Investigation {alert_id_str} failed after {time.time() - start_time:.2f}s: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Investigation failed: {str(e)}")
 
 @api_router.post("/incidents/{alert_id_str}/simulate-containment")
@@ -159,48 +382,56 @@ def escalate_incident(alert_id_str: str, db: Session = Depends(get_db)):
 
 # --- INVESTIGATIVE TOOLS ---
 @api_router.post("/tools/log-lookup")
-def tool_log_lookup(source_ip: str, target_asset: str, alert_type: str = "Alert"):
-    res, score = SimulatedLogLookup.execute(source_ip, target_asset, alert_type)
+def tool_log_lookup(user: str, db: Session = Depends(get_db)):
+    res = log_lookup(db, user)
     tier, weight, reason = assign_trust_tier("Log Lookup", "SIEM Event Log")
     return {
-        "tool_name": "Log Lookup",
-        "result": res,
-        "evidence_score": score,
+        "tool_name": res.source_tool,
+        "content": res.content,
+        "evidence_score": res.raw_strength,
         "trust_tier": tier,
         "trust_weight": weight,
         "reason": reason
     }
 
 @api_router.post("/tools/threat-intel")
-def tool_threat_intel(source_ip: str):
-    res, score = SimulatedThreatIntel.execute(source_ip)
+def tool_threat_intel(ip: str, db: Session = Depends(get_db)):
+    res = threat_intel_lookup(db, ip)
     tier, weight, reason = assign_trust_tier("Threat Intelligence", "Signature Feed")
     return {
-        "tool_name": "Threat Intelligence",
-        "result": res,
-        "evidence_score": score,
+        "tool_name": res.source_tool,
+        "content": res.content,
+        "evidence_score": res.raw_strength,
         "trust_tier": tier,
         "trust_weight": weight,
         "reason": reason
     }
 
 @api_router.post("/tools/asset-criticality")
-def tool_asset_criticality(target_asset: str):
-    res, score = SimulatedAssetCriticality.execute(target_asset)
+def tool_asset_criticality(user_or_asset: str, db: Session = Depends(get_db)):
+    res = asset_criticality_lookup(db, user_or_asset)
     tier, weight, reason = assign_trust_tier("Asset Criticality", "CMDB Record")
     return {
-        "tool_name": "Asset Criticality",
-        "result": res,
-        "evidence_score": score,
+        "tool_name": res.source_tool,
+        "content": res.content,
+        "evidence_score": res.raw_strength,
         "trust_tier": tier,
         "trust_weight": weight,
         "reason": reason
     }
 
 # --- EVIDENCE & DECISION ---
+@api_router.get("/evidence", response_model=List[EvidenceResponse])
+def get_all_evidence(db: Session = Depends(get_db)):
+    return db.query(Evidence).all()
+
 @api_router.get("/evidence/{alert_id_str}", response_model=List[EvidenceResponse])
 def get_evidence(alert_id_str: str, db: Session = Depends(get_db)):
     return db.query(Evidence).filter(Evidence.alert_id == alert_id_str).all()
+
+@api_router.get("/decisions", response_model=List[DecisionResponse])
+def get_all_decisions(db: Session = Depends(get_db)):
+    return db.query(Decision).all()
 
 @api_router.post("/decision/calculate")
 def calculate_decision_preview(payload: Dict[str, Any]):
@@ -242,10 +473,14 @@ def verify_audit(db: Session = Depends(get_db)):
 # --- EVALUATION HARNESS ENDPOINTS ---
 @api_router.post("/evaluation/run")
 def run_evaluation(agent_version: str = "CAIRA-v1.0", db: Session = Depends(get_db)):
-    results = run_evaluation_harness(db, agent_type=agent_version)
+    harness_result = run_evaluation_harness(db, agent_type=agent_version)
+    records = harness_result["evaluation_records"]
     return {
         "agent_version": agent_version,
-        "total_scenarios": len(results),
+        "evaluation_run_id": harness_result["evaluation_run_id"],
+        "synthetic": harness_result.get("synthetic", True),
+        "metric_source": harness_result.get("metric_source", "synthetic_scenario_config"),
+        "total_scenarios": len(records),
         "results": [
             {
                 "scenario_id": r.scenario_id,
@@ -261,9 +496,23 @@ def run_evaluation(agent_version: str = "CAIRA-v1.0", db: Session = Depends(get_
                 "ttfc": r.ttfc,
                 "blast_radius": r.blast_radius
             }
-            for r in results
+            for r in records
         ]
     }
+
+@api_router.get("/evaluation/calibration")
+def get_evaluation_calibration(
+    agent_version: str = "CAIRA-v1.0", db: Session = Depends(get_db)
+):
+    """Reliability diagram, Brier score, and ECE over stored evaluation rows."""
+    return build_calibration_report(db, agent_version=agent_version)
+
+
+@api_router.get("/evaluation/policy")
+def get_confidence_policy():
+    """The active thresholds and trust weights used by the decision engine."""
+    return confidence_thresholds()
+
 
 @api_router.get("/evaluation/results")
 def get_evaluation_results(db: Session = Depends(get_db)):
@@ -284,6 +533,13 @@ def get_evaluation_results(db: Session = Depends(get_db)):
         }
 
     return {
+        "synthetic": False,
+        "metric_source": (
+            "executed_investigation_pipeline"
+            if caira_results
+            else "no_caira_results"
+        ),
+        "baseline_synthetic": True,
         "caira_metrics": calc_summary(caira_results),
         "baseline_metrics": calc_summary(baseline_results),
         "scenarios": [
@@ -302,30 +558,154 @@ def get_evaluation_results(db: Session = Depends(get_db)):
         ]
     }
 
+# --- TIER-2 ANALYST FEEDBACK / ADAPTATION ---
+def _feedback_dict(row) -> dict:
+    return {
+        "feedback_id": row.feedback_id,
+        "alert_id": row.alert_id,
+        "decision_id": row.decision_id,
+        "analyst": row.analyst,
+        "verdict": row.verdict,
+        "rationale": row.rationale,
+        "status": row.status,
+        "claimed_by": row.claimed_by,
+        "claimed_at": row.claimed_at,
+        "resolved_at": row.resolved_at,
+    }
+
+
+@api_router.get("/tier2/queue")
+def get_tier2_queue(db: Session = Depends(get_db)):
+    return tier2_queue(db)
+
+
+@api_router.post("/tier2/{alert_id}/claim")
+def claim_tier2_alert(alert_id: str, payload: FeedbackClaim, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "feedback:claim")
+    try:
+        row = claim_alert(db, alert_id, payload.analyst or actor.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return _feedback_dict(row)
+
+
+@api_router.post("/tier2/{alert_id}/resolve")
+def resolve_tier2_alert(alert_id: str, payload: FeedbackResolve, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "feedback:resolve")
+    try:
+        row = resolve_alert(
+            db, alert_id, payload.analyst or actor.name, payload.verdict, payload.rationale
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return _feedback_dict(row)
+
+
+@api_router.get("/feedback")
+def get_feedback(db: Session = Depends(get_db)):
+    return [_feedback_dict(row) for row in list_feedback(db)]
+
+
+@api_router.post("/feedback/recalibrate")
+def recalibrate_policy(apply: bool = False, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "policy:apply" if apply else "policy:preview")
+    return recalibrate(db, apply=apply, actor=actor.name)
+
+
+@api_router.get("/evaluation/policy/versions")
+def get_policy_versions(db: Session = Depends(get_db)):
+    return {
+        "active": active_policy_version(db),
+        "versions": list_policy_versions(db),
+    }
+
+
+@api_router.post("/evaluation/policy/versions/{version}/activate")
+def activate_policy(version: str, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "policy:apply")
+    try:
+        return activate_policy_version(db, version, actor=actor.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@api_router.post("/evaluation/policy/reload")
+def reload_policy(db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    """Re-install the persisted active policy (useful after a restart/import)."""
+    _authorize(actor, "policy:apply")
+    policy = load_active_policy(db)
+    return {
+        "loaded": policy is not None,
+        "active": active_policy_version(db),
+    }
+
+
+# --- OPERATIONS / OBSERVABILITY ---
+@api_router.get("/telemetry")
+def get_telemetry():
+    """Per-investigation counters, latency percentiles, and recent spans."""
+    return metrics.snapshot()
+
+
+@api_router.get("/privacy/retention")
+def get_retention_policy(db: Session = Depends(get_db)):
+    """Retention windows and counts; audit records are always retained."""
+    return retention_report(db)
+
+
+@api_router.post("/privacy/redact")
+def redact_sample(payload: Dict[str, Any]):
+    """Preview PII redaction applied before logging or export."""
+    return {"redacted": redact_payload(payload)}
+
+
 # --- METRICS & DASHBOARD API ---
 @api_router.get("/metrics")
 def get_dashboard_metrics(db: Session = Depends(get_db)):
-    total_alerts = db.query(Alert).count()
-    active_inv = db.query(Alert).filter(Alert.status.in_(["INVESTIGATING", "INGESTED"])).count()
-    
-    decisions = db.query(Decision).all()
+    # Operational metrics only — evaluation-generated records are excluded.
+    operational_alerts = db.query(Alert).filter(Alert.is_evaluation.is_(False))
+    total_alerts = operational_alerts.count()
+    active_inv = operational_alerts.filter(Alert.status.in_(["INVESTIGATING", "INGESTED"])).count()
+
+    decisions = db.query(Decision).filter(Decision.is_evaluation.is_(False)).all()
     malicious = sum(1 for d in decisions if d.classification == "MALICIOUS")
     uncertain = sum(1 for d in decisions if d.classification == "UNCERTAIN")
     benign = sum(1 for d in decisions if d.classification == "BENIGN")
-    
-    avg_conf = round(sum(d.confidence for d in decisions) / len(decisions), 4) if decisions else 0.81
-    
-    evidence_all = db.query(Evidence).all()
+
+    avg_conf = round(sum(d.confidence for d in decisions) / len(decisions), 4) if decisions else 0.0
+
+    evidence_all = db.query(Evidence).filter(Evidence.is_evaluation.is_(False)).all()
     verified_cnt = sum(1 for e in evidence_all if e.trust_tier == "VERIFIED")
     corroborated_cnt = sum(1 for e in evidence_all if e.trust_tier == "CORROBORATED")
     untrusted_cnt = sum(1 for e in evidence_all if e.trust_tier == "UNTRUSTED")
 
     eval_results = db.query(Evaluation).filter(Evaluation.agent_version == "CAIRA-v1.0").all()
-    fp_rate = round(sum(1 for r in eval_results if r.false_positive) / (len(eval_results) if eval_results else 1), 2)
-    egar = round(sum(r.egar for r in eval_results) / (len(eval_results) if eval_results else 1), 2) if eval_results else 1.0
-    audit_completeness = 1.0
+    fp_rate = round(sum(1 for r in eval_results if r.false_positive) / len(eval_results), 2) if eval_results else 0.0
+    egar = round(sum(r.egar for r in eval_results) / len(eval_results), 2) if eval_results else 0.0
 
-    recent_incidents = db.query(Alert).order_by(Alert.id.desc()).limit(10).all()
+    audit_rows = (
+        db.query(AuditTrail)
+        .filter(AuditTrail.is_evaluation.is_(False))
+        .order_by(AuditTrail.id.asc())
+        .all()
+    )
+    audit_verification = verify_audit_chain([
+        {
+            "previous_hash": r.previous_hash,
+            "current_hash": r.current_hash,
+            "timestamp": r.timestamp,
+            "event_type": r.event_type,
+            "event_content": r.event_content,
+        }
+        for r in audit_rows
+    ])
+    audit_completeness = (
+        round(1.0 - len(audit_verification["tampered_indices"]) / len(audit_rows), 4)
+        if audit_rows
+        else 1.0
+    )
+
+    recent_incidents = operational_alerts.order_by(Alert.id.desc()).limit(10).all()
 
     return {
         "statistics": {
@@ -346,9 +726,9 @@ def get_dashboard_metrics(db: Session = Depends(get_db)):
                 {"name": "Benign", "value": benign, "color": "#10b981"}
             ],
             "trust_tiers": [
-                {"name": "Verified", "value": verified_cnt or 15, "color": "#10b981"},
-                {"name": "Corroborated", "value": corroborated_cnt or 12, "color": "#3b82f6"},
-                {"name": "Untrusted", "value": untrusted_cnt or 3, "color": "#f59e0b"}
+                {"name": "Verified", "value": verified_cnt, "color": "#10b981"},
+                {"name": "Corroborated", "value": corroborated_cnt, "color": "#3b82f6"},
+                {"name": "Untrusted", "value": untrusted_cnt, "color": "#f59e0b"}
             ]
         },
         "recent_incidents": recent_incidents
@@ -360,7 +740,8 @@ def get_scenarios(db: Session = Depends(get_db)):
     return db.query(Scenario).all()
 
 @api_router.post("/scenarios", response_model=ScenarioResponse, status_code=status.HTTP_201_CREATED)
-def create_scenario(payload: Dict[str, Any], db: Session = Depends(get_db)):
+def create_scenario(payload: Dict[str, Any], db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "scenario:create")
     s_id = f"SCN-{db.query(Scenario).count() + 1:03d}"
     sc = Scenario(
         scenario_id=s_id,
@@ -374,6 +755,29 @@ def create_scenario(payload: Dict[str, Any], db: Session = Depends(get_db)):
     db.commit()
     db.refresh(sc)
     return sc
+
+
+@api_router.post("/scenarios/generate", status_code=status.HTTP_201_CREATED)
+def generate_scenario_batch(
+    count: int = 5,
+    seed: int = 0,
+    persist: bool = True,
+    db: Session = Depends(get_db),
+    actor: Actor = Depends(get_actor),
+):
+    """Generate adversarial scenarios and optionally persist them for scoring."""
+    _authorize(actor, "scenario:generate")
+    specs = generate_scenarios(count=count, seed=seed)
+    manifest = scenario_manifest(specs)
+    manifest["actor"] = actor.as_dict()
+    if persist:
+        rows = persist_scenarios(db, specs)
+        manifest["persisted"] = [
+            {"scenario_id": row.scenario_id, "name": row.name} for row in rows
+        ]
+    else:
+        manifest["persisted"] = []
+    return manifest
 
 # --- DATABASE SCHEMA VISUALIZER ---
 @api_router.get("/schema")
