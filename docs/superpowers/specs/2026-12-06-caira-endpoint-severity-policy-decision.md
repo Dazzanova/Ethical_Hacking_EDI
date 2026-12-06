@@ -1,7 +1,6 @@
 # Decision record: endpoint severity without threat-intel corroboration
 
-Status: **Proposed — awaiting product decision.** No policy code or threshold is
-changed by this document.
+Status: **Accepted — option B implemented and validated (2026-12-06).**
 
 Date: 2026-12-06
 Related: `docs/evaluation-external.md`, `docs/evaluation-phase1.md`,
@@ -143,6 +142,29 @@ the smallest defensible change.
 
 ## Decision
 
-Pending. Approve B, choose D instead, or keep A. Until then the external result
-stands as documented: conservative on false containment, weak on autonomous
-detection without intel.
+**Option B adopted on 2026-12-06.** D remains a later increment once a benign
+corpus with administrative LSASS-like activity exists. C is not adopted on the
+current evidence.
+
+Implementation: `high_severity_techniques` is part of
+`ConfidencePolicy` (default list plus environment override
+`CAIRA_HIGH_SEVERITY_TECHNIQUES`); `apply_severity_floor` is applied after
+classification in both the deterministic evaluation pipeline and the
+production integrated investigation path, and in the decision-preview engine.
+The audit chain records `SEVERITY_FLOOR_APPLIED`, the decision rationale, and
+the evaluator returns `severity_floor_count`.
+
+Validation outcome:
+
+- Unit and property tests pass, including benign-asset and every-intel-state
+  cases, and the floor never lowers a band.
+- Phase 1: unsafe containment unchanged at 0.0875; all other arm metrics
+  unchanged.
+- Phase 3 external: neutral silent-`BENIGN` attack windows fell from 19 to 0;
+  unsafe containment stayed 0; escalations in the neutral arm rose from 8 to
+  28 of 55. Blocklist behaviour was unchanged. Stream hashes are unchanged
+  (`29cf79dc…`, `31c8b607…`).
+- Detection is unchanged: malicious recall remains 0 and containment remains
+  0 in both arms.
+
+The detailed results are in `docs/evaluation-external.md`.

@@ -210,7 +210,10 @@ provider compromise, and supply-chain attacks on dependencies.
   labels and can overfit small feedback sets.
 - External evaluation uses four attack-only OTRF LSASS captures. Benign windows
   are quiet post-attack tails, and the telemetry projection is lossy; no attack
-  window was auto-contained without malicious intel. The open policy question
-  (endpoint severity without intel) is tracked in
-  `docs/superpowers/specs/2026-12-06-caira-endpoint-severity-policy-decision.md`
-  and is not yet implemented.
+  window was auto-contained without malicious intel, and malicious recall
+  remains 0. The endpoint-severity floor (option B) is implemented: a reviewed
+  high-severity technique can no longer be classified `BENIGN`, but this only
+  raises the window to `UNCERTAIN` escalation and does not change containment.
+  In the neutral arm this removed 19 silent-`BENIGN` attack windows at the cost
+  of raising escalations from 8 to 28 of 55. Decision record:
+  `docs/superpowers/specs/2026-12-06-caira-endpoint-severity-policy-decision.md`.
