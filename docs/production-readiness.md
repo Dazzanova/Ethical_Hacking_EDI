@@ -20,6 +20,13 @@ the completion roadmap.
 - **Container:** the backend image applies `alembic upgrade head` before
   starting uvicorn. `docker-compose.yml` sets `CAIRA_ENV=production` and
   `CAIRA_AUTO_CREATE_SCHEMA=false`.
+- **Verified deployment path (2026-12-06):** `docker compose build` produces the
+  backend and frontend images. `docker compose up` applies the Alembic
+  migrations against the compose-managed PostgreSQL 15, `/health` and `/ready`
+  return `200`, a live `POST /api/evaluation/run` persists results, and the
+  frontend serves its page. The opt-in
+  `tests/test_phase7_production.py::test_postgres_migrations_apply` passes
+  against the compose database.
 - **Health:** `GET /health` is liveness. `GET /ready` checks `SELECT 1` and the
   presence of every required table, returning `503` when the schema is
   incomplete.
@@ -195,8 +202,10 @@ provider compromise, and supply-chain attacks on dependencies.
   firewall SDKs are intentionally out of scope.
 - Policy recalibration persists applied versions and reloads them at startup;
   switching versions is admin-only.
-- SQLite cannot enforce all PostgreSQL constraints; integration tests against
-  Postgres are opt-in via `CAIRA_POSTGRES_URL`.
+- SQLite cannot enforce all PostgreSQL constraints. The opt-in
+  `CAIRA_POSTGRES_URL` migration test has been run against the compose-managed
+  PostgreSQL 15 and passes, but broader Postgres-only constraint coverage is
+  still not exercised by the default suite.
 - Threshold search is a coarse grid; it maximises agreement with accumulated
   labels and can overfit small feedback sets.
 - External evaluation uses four attack-only OTRF LSASS captures. Benign windows
