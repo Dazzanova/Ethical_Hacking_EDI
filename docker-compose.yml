@@ -14,7 +14,8 @@ services:
       - CAIRA_ALLOWED_ORIGINS=http://localhost:3000
       - CAIRA_SEED_DEMO_DATA=true
     depends_on:
-      - db
+      db:
+        condition: service_healthy
 
   frontend:
     build:
@@ -38,6 +39,12 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U caira_user -d caira_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
 
 volumes:
   postgres_data:

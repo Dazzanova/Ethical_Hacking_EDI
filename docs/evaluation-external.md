@@ -118,7 +118,9 @@ containing real attacks, and the neutral arm shows the failure mode is silent
 The next design question is whether endpoint evidence should be able to reach
 `MALICIOUS` without threat-intel corroboration for high-severity techniques,
 or whether such alerts should always escalate. That is a product policy
-decision, not something this harness should tune on four captures.
+decision, not something this harness should tune on four captures. The
+options and a recommendation are recorded in
+[`docs/superpowers/specs/2026-12-06-caira-endpoint-severity-policy-decision.md`](superpowers/specs/2026-12-06-caira-endpoint-severity-policy-decision.md).
 
 ## Reproduce
 

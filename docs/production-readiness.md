@@ -201,4 +201,7 @@ provider compromise, and supply-chain attacks on dependencies.
   labels and can overfit small feedback sets.
 - External evaluation uses four attack-only OTRF LSASS captures. Benign windows
   are quiet post-attack tails, and the telemetry projection is lossy; no attack
-  window was auto-contained without malicious intel.
+  window was auto-contained without malicious intel. The open policy question
+  (endpoint severity without intel) is tracked in
+  `docs/superpowers/specs/2026-12-06-caira-endpoint-severity-policy-decision.md`
+  and is not yet implemented.
