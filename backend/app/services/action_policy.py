@@ -16,6 +16,7 @@ from uuid import uuid4
 from sqlalchemy.orm import Session
 
 from app.models.domain import ActionExecution, AlertRecord
+from app.services.confidence_policy import get_policy
 from app.services.containment.base import ActionContext
 from app.services.containment.registry import (
     configured_adapter_name,
@@ -85,6 +86,51 @@ def evaluate_action(
         "approved_by": approved_by,
         "reversible": spec.reversible,
         "blast_radius": _blast_radius(spec, asset_criticality),
+    }
+
+
+def evaluate_candidate_isolation(
+    confidence: float,
+    asset_criticality: float = 0.5,
+    approved_by: Optional[str] = None,
+) -> Dict:
+    """Evaluate human-approved isolation for a containment candidate.
+
+    This is the explicit policy point of option D: a named human approver may
+    authorise isolation at the ``UNCERTAIN`` threshold, rather than the normal
+    ``MALICIOUS`` threshold. It is not reachable through the generic action API.
+    """
+    policy = get_policy()
+    required = policy.uncertain_threshold
+    if not approved_by:
+        authorized = False
+        reason = "Isolation of a containment candidate requires explicit analyst approval."
+    elif confidence < required:
+        authorized = False
+        reason = (
+            f"Confidence {confidence:.2f} is below the candidate floor "
+            f"{required:.2f}."
+        )
+    else:
+        authorized = True
+        reason = (
+            f"Tier-2 approved containment candidate at confidence "
+            f"{confidence:.2f}; human approval overrides the malicious-band "
+            f"threshold of {policy.malicious_threshold:.2f}."
+        )
+
+    return {
+        "action": "ISOLATE_HOST",
+        "authorized": authorized,
+        "reason": reason,
+        "required_confidence": required,
+        "approval_required": True,
+        "approved_by": approved_by,
+        "reversible": ACTION_CATALOG["ISOLATE_HOST"].reversible,
+        "blast_radius": _blast_radius(
+            ACTION_CATALOG["ISOLATE_HOST"], asset_criticality
+        ),
+        "override": True,
     }
 
 
@@ -162,21 +208,17 @@ def _target_for(db: Session, alert_id: str, action: str) -> str:
     return alert.target_asset or alert_id
 
 
-def simulate_decision_action(
+def _simulate_with_evaluation(
     db: Session,
     alert_id: str,
-    action: str,
-    confidence: float,
+    evaluation: Dict,
     idempotency_key: str,
-    asset_criticality: float = 0.5,
-    approved_by: Optional[str] = None,
+    approved_by: Optional[str],
 ) -> Dict:
-    """Simulate an action using the decision's real confidence for the gate."""
     existing = _existing(db, idempotency_key)
     if existing:
         return _result(existing, duplicate=True)
 
-    evaluation = evaluate_action(action, confidence, asset_criticality, approved_by)
     status = "SIMULATED" if evaluation["authorized"] else "DENIED"
     execution = _record(
         db, alert_id, evaluation["action"], "SIMULATE", status,
@@ -196,7 +238,7 @@ def simulate_decision_action(
     return result
 
 
-def execute_action(
+def simulate_decision_action(
     db: Session,
     alert_id: str,
     action: str,
@@ -205,17 +247,50 @@ def execute_action(
     asset_criticality: float = 0.5,
     approved_by: Optional[str] = None,
 ) -> Dict:
+    """Simulate an action using the decision's real confidence for the gate."""
+    evaluation = evaluate_action(action, confidence, asset_criticality, approved_by)
+    return _simulate_with_evaluation(
+        db, alert_id, evaluation, idempotency_key, approved_by
+    )
+
+
+def simulate_candidate_isolation(
+    db: Session,
+    alert_id: str,
+    confidence: float,
+    idempotency_key: str,
+    asset_criticality: float = 0.5,
+    approved_by: Optional[str] = None,
+) -> Dict:
+    """Simulate the approval of a containment candidate."""
+    evaluation = evaluate_candidate_isolation(
+        confidence, asset_criticality, approved_by
+    )
+    return _simulate_with_evaluation(
+        db, alert_id, evaluation, idempotency_key, approved_by
+    )
+
+
+def _require_real_actions_enabled() -> None:
     if os.getenv("CAIRA_ALLOW_REAL_ACTIONS", "false").lower() != "true":
         raise ValueError(
             "Real action execution is disabled. Set CAIRA_ALLOW_REAL_ACTIONS=true "
             "only in a controlled environment, or use the simulate endpoint."
         )
 
+
+def _execute_with_evaluation(
+    db: Session,
+    alert_id: str,
+    confidence: float,
+    evaluation: Dict,
+    idempotency_key: str,
+    approved_by: Optional[str],
+) -> Dict:
     existing = _existing(db, idempotency_key)
     if existing:
         return _result(existing, duplicate=True)
 
-    evaluation = evaluate_action(action, confidence, asset_criticality, approved_by)
     target = _target_for(db, alert_id, evaluation["action"])
     if not evaluation["authorized"]:
         execution = _record(
@@ -274,3 +349,37 @@ def execute_action(
     result = _result(execution)
     result.update(evaluation)
     return result
+
+
+def execute_action(
+    db: Session,
+    alert_id: str,
+    action: str,
+    confidence: float,
+    idempotency_key: str,
+    asset_criticality: float = 0.5,
+    approved_by: Optional[str] = None,
+) -> Dict:
+    _require_real_actions_enabled()
+    evaluation = evaluate_action(action, confidence, asset_criticality, approved_by)
+    return _execute_with_evaluation(
+        db, alert_id, confidence, evaluation, idempotency_key, approved_by
+    )
+
+
+def execute_candidate_isolation(
+    db: Session,
+    alert_id: str,
+    confidence: float,
+    idempotency_key: str,
+    asset_criticality: float = 0.5,
+    approved_by: Optional[str] = None,
+) -> Dict:
+    """Execute the human approval of a containment candidate."""
+    _require_real_actions_enabled()
+    evaluation = evaluate_candidate_isolation(
+        confidence, asset_criticality, approved_by
+    )
+    return _execute_with_evaluation(
+        db, alert_id, confidence, evaluation, idempotency_key, approved_by
+    )

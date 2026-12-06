@@ -251,6 +251,16 @@ def run_tool_based_investigation(
 
         tx.commit()
 
+    # A severe technique that lands in the uncertain band becomes a human
+    # containment candidate. Candidate creation never changes the decision and
+    # never contains anything by itself.
+    try:
+        from app.services.containment_candidates import maybe_create_candidate
+
+        maybe_create_candidate(db, alert, decision, techniques)
+    except Exception:
+        db.rollback()
+
     return {
         "confidence": confidence,
         "classification": classification,

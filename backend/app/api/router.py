@@ -15,7 +15,8 @@ from app.models.domain import (
 from app.schemas.schemas import (
     AlertIngest, AlertResponse, ToolCallResponse, EvidenceResponse,
     DecisionResponse, AuditTrailResponse, ScenarioResponse, EvaluationResponse,
-    InvestigationRequest, FeedbackClaim, FeedbackResolve, ActionRequest
+    InvestigationRequest, FeedbackClaim, FeedbackResolve, ActionRequest,
+    CandidateDecisionRequest
 )
 from app.services.normalizer import normalize_alert
 from app.services.trust_engine import assign_trust_tier
@@ -47,6 +48,12 @@ from app.services.incidents import (
 from app.services.action_policy import (
     execute_action,
     simulate_decision_action,
+)
+from app.services.containment_candidates import (
+    approve_candidate,
+    list_candidates,
+    reject_candidate,
+    serialize_candidate,
 )
 from app.services.identity import Actor, PermissionDenied, get_actor, require_permission
 from app.services.observability import investigation_span, metrics
@@ -216,6 +223,84 @@ def execute_incident_action(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _candidate_dict(db: Session, candidate) -> dict:
+    data = serialize_candidate(candidate)
+    alert = db.query(Alert).filter(Alert.alert_id == candidate.alert_id).first()
+    if alert is not None:
+        data.update(
+            {
+                "alert_type": alert.type,
+                "severity": alert.severity,
+                "source_ip": alert.source_ip,
+                "target_asset": alert.target_asset,
+                "user": alert.user,
+            }
+        )
+    return data
+
+
+@api_router.get("/containment-candidates")
+def get_containment_candidates(
+    status_filter: str = Query(default="PENDING", alias="status"),
+    include_evaluation: bool = False,
+    limit: int = 100,
+    db: Session = Depends(get_db),
+    actor: Actor = Depends(get_actor),
+):
+    _authorize(actor, "candidate:list")
+    rows = list_candidates(
+        db,
+        status=status_filter,
+        include_evaluation=include_evaluation,
+        limit=limit,
+    )
+    return [_candidate_dict(db, row) for row in rows]
+
+
+@api_router.post("/containment-candidates/{candidate_id}/approve")
+def approve_containment_candidate(
+    candidate_id: str,
+    payload: CandidateDecisionRequest,
+    db: Session = Depends(get_db),
+    actor: Actor = Depends(get_actor),
+):
+    _authorize(actor, "candidate:approve")
+    try:
+        return approve_candidate(
+            db,
+            candidate_id,
+            actor=actor.name,
+            role=actor.role,
+            idempotency_key=payload.idempotency_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
+@api_router.post("/containment-candidates/{candidate_id}/reject")
+def reject_containment_candidate(
+    candidate_id: str,
+    payload: CandidateDecisionRequest,
+    db: Session = Depends(get_db),
+    actor: Actor = Depends(get_actor),
+):
+    _authorize(actor, "candidate:reject")
+    try:
+        return reject_candidate(
+            db,
+            candidate_id,
+            actor=actor.name,
+            role=actor.role,
+            note=payload.note,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
 
 
 @api_router.get("/actions/adapters")

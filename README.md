@@ -146,6 +146,7 @@ npm run build
 - [`docs/evaluation-external.md`](docs/evaluation-external.md) — external OTRF telemetry, frozen labels, domain-shift results, and limits.
 - [`docs/evaluation/protocol-v1.json`](docs/evaluation/protocol-v1.json) — pre-registered protocol and catalog hash.
 - [`docs/production-readiness.md`](docs/production-readiness.md) — deployment contract, safety invariants, threat model, and operations.
+- [`docs/containment-candidates.md`](docs/containment-candidates.md) — human-approved containment for severe uncertain endpoint signals: eligibility, API, audit, and safety.
 
 ## LLM Provider Configuration
 

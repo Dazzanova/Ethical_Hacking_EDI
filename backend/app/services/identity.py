@@ -19,6 +19,7 @@ ROLE_PERMISSIONS: Dict[str, FrozenSet[str]] = {
             "investigation:run",
             "feedback:claim",
             "action:simulate",
+            "candidate:list",
         }
     ),
     "tier2": frozenset(
@@ -28,6 +29,9 @@ ROLE_PERMISSIONS: Dict[str, FrozenSet[str]] = {
             "feedback:resolve",
             "action:simulate",
             "policy:preview",
+            "candidate:list",
+            "candidate:approve",
+            "candidate:reject",
         }
     ),
     "admin": frozenset(
@@ -41,6 +45,9 @@ ROLE_PERMISSIONS: Dict[str, FrozenSet[str]] = {
             "policy:apply",
             "scenario:create",
             "scenario:generate",
+            "candidate:list",
+            "candidate:approve",
+            "candidate:reject",
         }
     ),
     # Internal agent work is allowed to investigate and simulate, never execute.

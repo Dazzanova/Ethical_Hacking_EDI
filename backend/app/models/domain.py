@@ -177,6 +177,36 @@ class ActionExecution(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
+class ContainmentCandidate(Base):
+    """A human-approval candidate for severe endpoint activity.
+
+    Created when an investigation ends in ``UNCERTAIN`` with a reviewed
+    high-severity technique. Approval is an explicit, audited override of the
+    normal containment threshold; it never happens automatically.
+    """
+
+    __tablename__ = "containment_candidates"
+
+    id = Column(Integer, primary_key=True, index=True)
+    candidate_id = Column(String, unique=True, index=True, nullable=False)
+    alert_id = Column(String, index=True, nullable=False)
+    decision_id = Column(Integer, nullable=True, index=True)
+    status = Column(String, default="PENDING", index=True)  # PENDING, APPROVED, REJECTED
+    classification = Column(String, default="UNCERTAIN", nullable=False)
+    confidence = Column(Float, default=0.0, nullable=False)
+    asset_criticality = Column(Float, default=0.5, nullable=False)
+    techniques = Column(Text, default="[]", nullable=False)
+    reason = Column(Text, nullable=False)
+    is_evaluation = Column(Boolean, default=False, index=True)
+    evaluation_run_id = Column(String, nullable=True, index=True)
+    requested_at = Column(String, default=lambda: datetime.now(timezone.utc).isoformat())
+    resolved_at = Column(String, nullable=True)
+    resolved_by = Column(String, nullable=True)
+    resolution_note = Column(Text, nullable=True)
+    execution_id = Column(String, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 class AnalystFeedback(Base):
     __tablename__ = "analyst_feedback"
 

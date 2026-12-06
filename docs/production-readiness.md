@@ -123,7 +123,9 @@ expose PostgreSQL or uvicorn directly to the internet.
    back to `uncertain`/`escalate`.
 3. **Evidence gates action.** Actions declare a required confidence; below it
    they are denied. High-criticality and destructive actions require explicit
-   approval.
+   approval. A severe endpoint technique in the uncertain band creates a
+   containment candidate; only a named tier-2 or admin approval may override
+   the malicious threshold, and that override is audited.
 4. **Simulation is the default.** Real execution is disabled unless
    `CAIRA_ALLOW_REAL_ACTIONS=true`. Simulations and executions are idempotent
    by key, reversible where declared, and record blast radius.
@@ -213,7 +215,10 @@ provider compromise, and supply-chain attacks on dependencies.
   window was auto-contained without malicious intel, and malicious recall
   remains 0. The endpoint-severity floor (option B) is implemented: a reviewed
   high-severity technique can no longer be classified `BENIGN`, but this only
-  raises the window to `UNCERTAIN` escalation and does not change containment.
-  In the neutral arm this removed 19 silent-`BENIGN` attack windows at the cost
-  of raising escalations from 8 to 28 of 55. Decision record:
+  raises the window to `UNCERTAIN` escalation and does not change automatic
+  containment. In the neutral arm this removed 19 silent-`BENIGN` attack windows
+  at the cost of raising escalations from 8 to 28 of 55. A human-approved
+  containment candidate now provides an explicit override path, but it has not
+  been exercised against live endpoint telemetry or a production EDR. Decision
+  record:
   `docs/superpowers/specs/2026-12-06-caira-endpoint-severity-policy-decision.md`.

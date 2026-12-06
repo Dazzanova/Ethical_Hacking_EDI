@@ -263,7 +263,17 @@ def run_investigation_pipeline_integrated(
         
         # Explicit commit (all-or-nothing)
         tx.commit()
-        
+
+        # A severe technique that lands in the uncertain band becomes a human
+        # containment candidate. This is advisory: nothing is contained until a
+        # named tier-2 or admin actor approves it.
+        try:
+            from app.services.containment_candidates import maybe_create_candidate
+
+            maybe_create_candidate(db, alert_record, decision, techniques)
+        except Exception:
+            db.rollback()
+
         # Return result matching expected API response format
         return {
             "confidence": computed_confidence,

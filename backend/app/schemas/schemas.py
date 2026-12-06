@@ -103,6 +103,11 @@ class ActionRequest(BaseModel):
     approved_by: Optional[str] = None
 
 
+class CandidateDecisionRequest(BaseModel):
+    note: Optional[str] = None
+    idempotency_key: Optional[str] = None
+
+
 class FeedbackClaim(BaseModel):
     analyst: str
 
