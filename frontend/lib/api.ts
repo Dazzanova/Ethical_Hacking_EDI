@@ -171,6 +171,53 @@ export async function fetchActionAdapters() {
   return res.json();
 }
 
+export async function fetchContainmentCandidates() {
+  const res = await apiFetch(`${API_BASE}/containment-candidates`, {
+    cache: "no-store",
+  });
+  return res.json();
+}
+
+export async function approveContainmentCandidate(
+  candidateId: string,
+  payload: { note?: string; idempotency_key?: string } = {},
+  role: string = "tier2",
+) {
+  const res = await apiFetch(
+    `${API_BASE}/containment-candidates/${encodeURIComponent(candidateId)}/approve`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Role": role,
+        "X-Actor": `${role}@caira.local`,
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.json();
+}
+
+export async function rejectContainmentCandidate(
+  candidateId: string,
+  payload: { note?: string } = {},
+  role: string = "tier2",
+) {
+  const res = await apiFetch(
+    `${API_BASE}/containment-candidates/${encodeURIComponent(candidateId)}/reject`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Role": role,
+        "X-Actor": `${role}@caira.local`,
+      },
+      body: JSON.stringify(payload),
+    },
+  );
+  return res.json();
+}
+
 export async function fetchActionExecutions() {
   const res = await apiFetch(`${API_BASE}/actions/executions`, { cache: "no-store" });
   return res.json();

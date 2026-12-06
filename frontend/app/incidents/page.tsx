@@ -3,10 +3,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Layers, ShieldCheck, ShieldAlert, RefreshCw } from "lucide-react";
 import {
+  approveContainmentCandidate,
   executeIncidentAction,
   fetchActionAdapters,
+  fetchContainmentCandidates,
   fetchIncidentDetail,
   fetchIncidents,
+  rejectContainmentCandidate,
   simulateIncidentAction,
 } from "@/lib/api";
 
@@ -46,6 +49,21 @@ interface AdapterInfo {
   webhook_configured: boolean;
 }
 
+interface ContainmentCandidate {
+  candidate_id: string;
+  alert_id: string;
+  status: string;
+  confidence: number;
+  asset_criticality: number;
+  techniques: string[];
+  reason: string;
+  alert_type?: string;
+  severity?: string;
+  source_ip?: string;
+  target_asset?: string;
+  user?: string;
+}
+
 const SEVERITY_COLOR: Record<string, string> = {
   CRITICAL: "#f87171",
   HIGH: "#fb923c",
@@ -61,6 +79,17 @@ export default function IncidentsPage() {
   const [action, setAction] = useState("ISOLATE_HOST");
   const [results, setResults] = useState<Record<string, ActionResult>>({});
   const [adapterInfo, setAdapterInfo] = useState<AdapterInfo | null>(null);
+  const [candidates, setCandidates] = useState<ContainmentCandidate[]>([]);
+  const [candidateBusy, setCandidateBusy] = useState<string | null>(null);
+
+  const loadCandidates = useCallback(async () => {
+    try {
+      const data = await fetchContainmentCandidates();
+      setCandidates(data || []);
+    } catch (err) {
+      console.error("Failed to load containment candidates:", err);
+    }
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -71,7 +100,8 @@ export default function IncidentsPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+    await loadCandidates();
+  }, [loadCandidates]);
 
   useEffect(() => {
     let cancelled = false;
@@ -79,6 +109,8 @@ export default function IncidentsPage() {
       try {
         const data = await fetchIncidents();
         if (!cancelled) setIncidents(data || []);
+        const candidateData = await fetchContainmentCandidates();
+        if (!cancelled) setCandidates(candidateData || []);
       } catch (err) {
         console.error("Failed to load incidents:", err);
       } finally {
@@ -152,6 +184,38 @@ export default function IncidentsPage() {
     }
   };
 
+  const approveCandidate = async (candidateId: string) => {
+    setCandidateBusy(candidateId);
+    try {
+      const result = await approveContainmentCandidate(candidateId);
+      setMessage(
+        result?.duplicate
+          ? "Replayed an existing candidate approval."
+          : `Candidate approved · ${result?.action?.status?.toLowerCase() || "simulated"} via ${result?.action?.mode || "SIMULATE"}.`,
+      );
+      await load();
+    } catch (err) {
+      setMessage(`Approval failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    } finally {
+      setCandidateBusy(null);
+    }
+  };
+
+  const rejectCandidate = async (candidateId: string) => {
+    setCandidateBusy(candidateId);
+    try {
+      await rejectContainmentCandidate(candidateId, {
+        note: "Rejected from the incidents queue",
+      });
+      setMessage("Candidate rejected. No action was executed.");
+      await load();
+    } catch (err) {
+      setMessage(`Rejection failed: ${err instanceof Error ? err.message : "unknown error"}`);
+    } finally {
+      setCandidateBusy(null);
+    }
+  };
+
   return (
     <div style={{ maxWidth: 1100, display: "flex", flexDirection: "column", gap: 20 }}>
       <div style={{ paddingBottom: 16, borderBottom: "1px solid var(--border-subtle)" }}>
@@ -174,6 +238,51 @@ export default function IncidentsPage() {
           <span>Adapter: <strong style={{ color: "var(--text-secondary)" }}>{adapterInfo.configured}</strong></span>
           <span>Real actions: <strong style={{ color: adapterInfo.real_actions_enabled ? "#34d399" : "#fbbf24" }}>{adapterInfo.real_actions_enabled ? "ENABLED" : "disabled"}</strong></span>
           <span>Webhook: <strong style={{ color: adapterInfo.webhook_configured ? "#34d399" : "var(--text-muted)" }}>{adapterInfo.webhook_configured ? "configured" : "not configured"}</strong></span>
+        </div>
+      )}
+
+      {candidates.length > 0 && (
+        <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "12px 16px", display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <ShieldAlert style={{ width: 13, height: 13, color: "#fbbf24" }} />
+            <strong style={{ fontSize: 12, color: "var(--text-primary)" }}>Containment Candidates</strong>
+            <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
+              Severe technique in the uncertain band. Approval is an audited override; simulation is the default.
+            </span>
+          </div>
+          {candidates.map((candidate) => (
+            <div key={candidate.candidate_id} style={{ border: "1px solid var(--border-subtle)", borderRadius: 4, padding: "8px 10px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                <span style={{ fontSize: 11, fontFamily: "monospace", color: "var(--accent-blue)" }}>
+                  {candidate.candidate_id} · {candidate.alert_id}
+                </span>
+                <span style={{ fontSize: 10, color: "var(--text-secondary)" }}>
+                  {candidate.target_asset || "unknown asset"} · {candidate.user || "unknown user"} · confidence {candidate.confidence.toFixed(2)} · criticality {candidate.asset_criticality.toFixed(2)}
+                </span>
+                <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                  {candidate.techniques.join(", ")}
+                </span>
+              </div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  className="btn-primary"
+                  style={{ fontSize: 10 }}
+                  disabled={candidateBusy === candidate.candidate_id}
+                  onClick={() => approveCandidate(candidate.candidate_id)}
+                >
+                  Approve
+                </button>
+                <button
+                  className="btn-secondary"
+                  style={{ fontSize: 10 }}
+                  disabled={candidateBusy === candidate.candidate_id}
+                  onClick={() => rejectCandidate(candidate.candidate_id)}
+                >
+                  Reject
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
       )}
 
