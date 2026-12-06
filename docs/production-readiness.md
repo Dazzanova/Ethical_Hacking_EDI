@@ -163,6 +163,11 @@ provider compromise, and supply-chain attacks on dependencies.
   Wilson/bootstrap intervals, and criticality-weighted containment cost. It
   reports negative findings (for example, the current corroboration bonus is
   not clearly beneficial on that catalog) rather than only the demo result.
+- `docs/evaluation-drift.md` replays the catalog as time-ordered rounds with
+  injected drift and evaluates walk-forward recalibration under oracle, noisy,
+  and biased analyst feedback, with drift alarms and bounded policy movement.
+  Fitted policies are evaluation artefacts and are never auto-applied to
+  production traffic.
 - The baseline is an explicitly synthetic rule-based strawman; CAIRA results are
   labelled `synthetic: false` and `metric_source: executed_investigation_pipeline`.
 - `GET /api/evaluation/calibration` reports Brier score, ECE, and reliability
