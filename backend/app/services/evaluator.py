@@ -236,6 +236,14 @@ def _run_caira_scenario(
     target_asset = str(config.get("target_asset", "UNKNOWN-ASSET"))
     user = f"eval-user-{scenario.scenario_id}"
 
+    telemetry_config = config.get("telemetry")
+    if not isinstance(telemetry_config, dict):
+        telemetry_config = {}
+    techniques = [
+        str(item)
+        for item in (telemetry_config.get("high_severity_techniques") or [])
+    ]
+
     alert_id = _evaluation_alert_id(run_id, scenario.scenario_id)
     started = time.perf_counter()
 
@@ -247,6 +255,7 @@ def _run_caira_scenario(
         target_asset=target_asset,
         user=user,
         description=scenario.description,
+        raw_payload=json.dumps({"high_severity_techniques": techniques}),
         status="INGESTED",
         is_evaluation=True,
         evaluation_run_id=run_id,
@@ -281,6 +290,9 @@ def _run_caira_scenario(
         "ttfc": elapsed,
         "traceability": _traceability(db, alert_id),
         "blast_radius": _blast_radius(decision.action, asset_criticality),
+        "severity_floor_applied": bool(
+            investigation.get("severity_floor_applied")
+        ),
     }
 
 
@@ -403,11 +415,18 @@ def run_evaluation_harness(
 
         db.commit()
 
+        severity_floor_count = sum(
+            1
+            for _, outcome in pending
+            if outcome.get("severity_floor_applied")
+        )
+
         return {
             "evaluation_run_id": run_id,
             "agent_type": agent_type,
             "scenarios_evaluated": len(results),
             "synthetic": not is_caira,
+            "severity_floor_count": severity_floor_count if is_caira else 0,
             "metric_source": (
                 "executed_investigation_pipeline"
                 if is_caira

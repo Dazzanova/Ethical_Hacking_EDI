@@ -36,6 +36,19 @@ def resolve_verdict(
     return classify_confidence(confidence, policy).lower()
 
 
+def resolve_action_for_classification(classification: str) -> str:
+    """Map an already-computed classification to a short action code.
+
+    Used after a policy adjustment (such as the severity floor) so the action
+    always follows the final classification rather than the raw confidence.
+    """
+    return {
+        "MALICIOUS": "isolate_host",
+        "UNCERTAIN": "escalate",
+        "BENIGN": "none",
+    }.get(str(classification).upper(), "none")
+
+
 def thresholds() -> dict:
     """Expose the active thresholds for prompts, UI, and diagnostics."""
     policy = get_policy()

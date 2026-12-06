@@ -23,6 +23,8 @@ from app.services.investigation_transactions import InvestigationTransaction
 from app.services.audit_appender import append_audit_record, GENESIS_HASH
 from app.services.evaluation_context import EvaluationContext
 from app.services.guardrails import screen_alert
+from app.services.decision import resolve_action_for_classification
+from app.services.decision_policy import apply_severity_floor, techniques_from_payload
 from app.agent.graph import run_agent_investigation
 
 
@@ -185,13 +187,48 @@ def run_investigation_pipeline_integrated(
         )
         
         # Step 5: Record Decision
+        techniques = techniques_from_payload(alert_record.raw_payload)
+        raw_classification = raw_decision.verdict.upper()
+        classification = apply_severity_floor(raw_classification, techniques)
+        floor_applied = classification != raw_classification
+        action = (
+            resolve_action_for_classification(classification).upper()
+            if floor_applied
+            else raw_decision.action.upper()
+        )
+        if floor_applied:
+            tx.record_event(
+                event_type="SEVERITY_FLOOR_APPLIED",
+                reasoning_step=(
+                    "High-severity endpoint technique present; upgraded "
+                    "BENIGN to UNCERTAIN. Automatic containment still "
+                    "requires intel-corroborated MALICIOUS confidence."
+                ),
+                event_content={
+                    "raw_classification": raw_classification,
+                    "classification": classification,
+                    "techniques": techniques,
+                    "confidence": computed_confidence,
+                },
+                actor="policy",
+            )
         decision = tx.record_decision(
             confidence=computed_confidence,
             llm_reported_confidence=llm_reported,
-            classification=raw_decision.verdict.upper(),
-            action=raw_decision.action.upper(),
+            classification=classification,
+            action=action,
             scoring_method=scoring_method,
-            decision_reason=f"Evidence-gated investigation for {alert_id_str}: computed confidence {computed_confidence:.2f} (LLM reported: {llm_reported:.2f}).",
+            decision_reason=(
+                f"Evidence-gated investigation for {alert_id_str}: computed "
+                f"confidence {computed_confidence:.2f} (LLM reported: "
+                f"{llm_reported:.2f})."
+                + (
+                    f" Severity floor applied: {raw_classification} -> "
+                    f"{classification} for techniques {techniques}."
+                    if floor_applied
+                    else ""
+                )
+            ),
             cited_evidence=raw_decision.cited_evidence if isinstance(raw_decision.cited_evidence, list) else []
         )
         

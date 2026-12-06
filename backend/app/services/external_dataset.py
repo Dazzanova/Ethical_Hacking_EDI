@@ -209,6 +209,29 @@ def _event_text(event: Dict[str, Any]) -> str:
     return json.dumps(event, sort_keys=True).lower()
 
 
+# Canonical labels for the reviewed severity floor in ``confidence_policy``.
+TECHNIQUE_TERMS = {
+    "lsass_memory_dump": ("lsass", "minidump", "procdump", "comsvcs"),
+    "credential_dump": (
+        "mimikatz",
+        "sekurlsa",
+        "secretsdump",
+        "ntdsutil",
+        "ntds.dit",
+    ),
+}
+
+
+def high_severity_techniques(events) -> List[str]:
+    """Return canonical high-severity technique labels present in a window."""
+    text = " ".join(_event_text(event) for _, event in events)
+    return sorted(
+        name
+        for name, terms in TECHNIQUE_TERMS.items()
+        if any(term in text for term in terms)
+    )
+
+
 def _ip_allowed(value: str) -> bool:
     try:
         address = ipaddress.ip_address(value)
@@ -282,12 +305,14 @@ def project_window(
         intel_confidence = 0.0
 
     raw_suspicious = suspicious_event_count(events)
+    techniques = high_severity_techniques(events)
     telemetry = {
         "suspicious_events": min(raw_suspicious, MAX_SUSPICIOUS),
         "intel_state": intel_state,
         "intel_confidence": intel_confidence,
         "asset_criticality": capture.asset_criticality,
         "asset_role": capture.asset_role,
+        "high_severity_techniques": techniques,
     }
 
     source_ip = intel_ip or _dominant(
@@ -321,8 +346,23 @@ def project_window(
 
 
 def stream_hash(specs: Sequence[Dict[str, Any]], intel_arm: str) -> str:
+    """Hash the frozen external stream, not policy-derived projections.
+
+    ``high_severity_techniques`` is a derived label added by the severity
+    floor. It is part of a scenario's configuration, but not part of the
+    captured stream, so it is excluded here. That keeps the hash stable
+    across policy changes and makes an unexpected change mean the vendored
+    data or windowing actually changed.
+    """
+    canonical_specs = []
+    for spec in specs:
+        clone = json.loads(json.dumps(spec, sort_keys=True))
+        telemetry = clone.get("configuration", {}).get("telemetry")
+        if isinstance(telemetry, dict):
+            telemetry.pop("high_severity_techniques", None)
+        canonical_specs.append(clone)
     canonical = json.dumps(
-        {"intel_arm": intel_arm, "specs": list(specs)},
+        {"intel_arm": intel_arm, "specs": canonical_specs},
         sort_keys=True,
         separators=(",", ":"),
     )

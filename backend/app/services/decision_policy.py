@@ -6,7 +6,8 @@ Thresholds and trust weights come from ``confidence_policy``; this module turns
 them into classifications, action bands, and human-readable rationale.
 """
 
-from typing import Optional
+import json
+from typing import Iterable, Optional
 
 from app.services.confidence_policy import (
     DEFAULT_MALICIOUS_THRESHOLD,
@@ -30,6 +31,39 @@ def classify_confidence(
     Returns one of: MALICIOUS, UNCERTAIN, BENIGN
     """
     return (policy or get_policy()).band(confidence)
+
+
+def apply_severity_floor(
+    classification: str,
+    techniques: Optional[Iterable[str]] = None,
+    policy: Optional[ConfidencePolicy] = None,
+) -> str:
+    """Never allow a high-severity technique to be silently ``BENIGN``.
+
+    The floor is one-way: it upgrades ``BENIGN`` to ``UNCERTAIN`` when a
+    reviewed high-severity technique is present, and leaves every other
+    classification unchanged. It never authorizes containment.
+    """
+    policy = policy or get_policy()
+    if classification == "BENIGN" and policy.is_high_severity(techniques or ()):
+        return "UNCERTAIN"
+    return classification
+
+
+def techniques_from_payload(raw_payload: Optional[str]) -> list:
+    """Read endpoint technique labels from a stored alert payload."""
+    if not raw_payload:
+        return []
+    try:
+        payload = json.loads(raw_payload)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(payload, dict):
+        return []
+    techniques = payload.get("high_severity_techniques")
+    if not isinstance(techniques, list):
+        return []
+    return [str(item) for item in techniques]
 
 
 def get_action_for_classification(classification: str, alert: dict = None) -> str:

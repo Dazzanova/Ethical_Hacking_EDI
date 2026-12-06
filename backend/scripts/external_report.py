@@ -89,6 +89,7 @@ def main() -> int:
             metrics["stream_hash"] = built["stream_hash"]
             metrics["window_seconds"] = built["window_seconds"]
             metrics["blocklist_size"] = built["blocklist_size"]
+            metrics["severity_floor_count"] = result.get("severity_floor_count", 0)
             metrics["per_capture"] = {}
             for capture_id, info in built["per_capture"].items():
                 captured = [
@@ -126,8 +127,8 @@ def main() -> int:
     print(f"Stream hash: {report['arms'][arms[0]]['stream_hash']}")
     print(f"Window: {report['arms'][arms[0]]['window_seconds']}s")
     print(f"{'arm':<14} {'n':>3} {'acc':>6} {'F1':>6} {'unsafe':>7} "
-          f"{'missed':>7} {'esc':>6} {'cost':>7} {'p50':>6} {'p95':>6}")
-    print("-" * 80)
+          f"{'missed':>7} {'esc':>6} {'floor':>6} {'cost':>7} {'p50':>6} {'p95':>6}")
+    print("-" * 88)
     for arm, metrics in report["arms"].items():
         print(
             f"{arm:<14} {metrics['samples']:>3} "
@@ -135,6 +136,7 @@ def main() -> int:
             f"{fmt(metrics['unsafe_containment_rate']):>7} "
             f"{fmt(metrics['missed_malicious_rate']):>7} "
             f"{fmt(metrics['escalation_rate']):>6} "
+            f"{metrics['severity_floor_count']:>6} "
             f"{fmt(metrics['weighted_containment_cost']):>7} "
             f"{fmt(metrics['p50_ttfc']):>6} {fmt(metrics['p95_ttfc']):>6}"
         )

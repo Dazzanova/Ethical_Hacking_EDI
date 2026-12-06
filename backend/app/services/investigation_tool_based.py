@@ -18,7 +18,11 @@ from sqlalchemy.orm import Session
 
 from app.models.domain import AlertRecord
 from app.services.ablation import DEFAULT_ARM, get_arm
-from app.services.decision import resolve_action, resolve_verdict
+from app.services.decision import (
+    resolve_action_for_classification,
+    resolve_verdict,
+)
+from app.services.decision_policy import apply_severity_floor, techniques_from_payload
 from app.services.guardrails import screen_alert
 from app.services.evidence_model import assess_evidence
 from app.services.investigation_transactions import InvestigationTransaction
@@ -151,8 +155,28 @@ def run_tool_based_investigation(
             ),
         )
         confidence = assessment.confidence
-        classification = resolve_verdict(confidence, policy).upper()
-        action = resolve_action(confidence, policy).upper()
+        techniques = techniques_from_payload(alert.raw_payload)
+        raw_classification = resolve_verdict(confidence, policy).upper()
+        classification = apply_severity_floor(raw_classification, techniques, policy)
+        floor_applied = classification != raw_classification
+        action = resolve_action_for_classification(classification).upper()
+
+        if floor_applied:
+            tx.record_event(
+                event_type="SEVERITY_FLOOR_APPLIED",
+                reasoning_step=(
+                    "High-severity endpoint technique present; upgraded "
+                    "BENIGN to UNCERTAIN. Automatic containment still "
+                    "requires intel-corroborated MALICIOUS confidence."
+                ),
+                event_content={
+                    "raw_classification": raw_classification,
+                    "classification": classification,
+                    "techniques": techniques,
+                    "confidence": confidence,
+                },
+                actor="policy",
+            )
 
         tx.record_event(
             event_type="CONFIDENCE_COMPUTED",
@@ -160,6 +184,8 @@ def run_tool_based_investigation(
             event_content={
                 "confidence": confidence,
                 "classification": classification,
+                "raw_classification": raw_classification,
+                "severity_floor_applied": floor_applied,
                 "conflict_score": assessment.conflict_score,
                 "corroboration_bonus": assessment.corroboration_bonus,
                 "independent_sources": assessment.independent_sources,
@@ -180,6 +206,12 @@ def run_tool_based_investigation(
                 f"(conflict={assessment.conflict_score:.4f}, "
                 f"corroboration={assessment.corroboration_bonus:+.4f}, "
                 f"independent_sources={assessment.independent_sources})."
+                + (
+                    f" Severity floor applied: {raw_classification} -> "
+                    f"{classification} for techniques {techniques}."
+                    if floor_applied
+                    else ""
+                )
             ),
             cited_evidence=cited_ids,
         )
@@ -191,6 +223,8 @@ def run_tool_based_investigation(
                 "decision_id": decision.id,
                 "confidence": confidence,
                 "classification": classification,
+                "raw_classification": raw_classification,
+                "severity_floor_applied": floor_applied,
                 "action": action,
                 "cited_evidence": cited_ids,
                 "evidence_count": len(evidence_records),
@@ -220,6 +254,8 @@ def run_tool_based_investigation(
     return {
         "confidence": confidence,
         "classification": classification,
+        "raw_classification": raw_classification,
+        "severity_floor_applied": floor_applied,
         "action": action,
         "decision": decision,
         "evidence": evidence_records,

@@ -1,5 +1,6 @@
 from typing import Dict, Any, List
 from app.services.decision_policy import (
+    apply_severity_floor,
     classify_confidence,
     get_action_for_classification,
     get_decision_reason,
@@ -25,7 +26,10 @@ def evaluate_decision(confidence_data: Dict[str, Any], alert: Dict[str, Any], ev
     untrusted_count = sum(1 for e in evidence_list if e.get("trust_tier") == "UNTRUSTED")
 
     # Use centralized policy for classification
-    classification = classify_confidence(confidence)
+    classification = apply_severity_floor(
+        classify_confidence(confidence),
+        alert.get("high_severity_techniques") or [],
+    )
     action = get_action_for_classification(classification, alert)
     decision_reason = get_decision_reason(classification, confidence, evidence_list)
 
