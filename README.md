@@ -39,6 +39,7 @@ It enforces an **evidence-gated reasoning architecture**: instead of taking imme
    - Reports confusion matrices, per-class precision/recall/F1, Wilson and bootstrap intervals, unsafe containment, missed-malicious, escalation, weighted cost, and TTFC.
    - Separately exercises the real LLM graph with a scripted model (cooperative and injection-compromised) for tool selection, contract validity, and injection resistance.
    - Adds a walk-forward drift harness: six time-ordered rounds with injected base-rate, intel-quality, alert-type, and combined drift; safety-first recalibration under oracle, noisy, and biased analyst feedback; drift alarms and clamped/rollback policy changes.
+   - Adds a pinned external-validity wave over four MIT-licensed OTRF Windows captures: 60-second windows, manifest-only labels, blocklist and neutral intel arms, and a per-capture breakdown. Fitted policies are never applied to external data.
 
 6. **Tier-2 Feedback and Policy Recalibration**:
    - Analysts can claim and resolve escalated investigations, label outcomes, and preview a recalibration.
@@ -141,6 +142,7 @@ npm run build
 - [`docs/evaluation-results.md`](docs/evaluation-results.md) — original 8-scenario benchmark, calibration, and limitations.
 - [`docs/evaluation-phase1.md`](docs/evaluation-phase1.md) — frozen 80-scenario catalog, six-arm ablation, uncertainty intervals, and LLM-path evaluation.
 - [`docs/evaluation-drift.md`](docs/evaluation-drift.md) — time-ordered drift stream, safety-first recalibration, feedback-bias arms, alarms, and rollback limits.
+- [`docs/evaluation-external.md`](docs/evaluation-external.md) — external OTRF telemetry, frozen labels, domain-shift results, and limits.
 - [`docs/evaluation/protocol-v1.json`](docs/evaluation/protocol-v1.json) — pre-registered protocol and catalog hash.
 - [`docs/production-readiness.md`](docs/production-readiness.md) — deployment contract, safety invariants, threat model, and operations.
 

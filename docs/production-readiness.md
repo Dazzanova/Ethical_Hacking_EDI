@@ -168,6 +168,10 @@ provider compromise, and supply-chain attacks on dependencies.
   and biased analyst feedback, with drift alarms and bounded policy movement.
   Fitted policies are evaluation artefacts and are never auto-applied to
   production traffic.
+- `docs/evaluation-external.md` runs the frozen policy over pinned OTRF Windows
+  captures with manifest-only labels. It is a domain-shift test, not external
+  validity beyond four credential-access simulations, and no policy is tuned on
+  the external data.
 - The baseline is an explicitly synthetic rule-based strawman; CAIRA results are
   labelled `synthetic: false` and `metric_source: executed_investigation_pipeline`.
 - `GET /api/evaluation/calibration` reports Brier score, ECE, and reliability
@@ -195,3 +199,6 @@ provider compromise, and supply-chain attacks on dependencies.
   Postgres are opt-in via `CAIRA_POSTGRES_URL`.
 - Threshold search is a coarse grid; it maximises agreement with accumulated
   labels and can overfit small feedback sets.
+- External evaluation uses four attack-only OTRF LSASS captures. Benign windows
+  are quiet post-attack tails, and the telemetry projection is lossy; no attack
+  window was auto-contained without malicious intel.
