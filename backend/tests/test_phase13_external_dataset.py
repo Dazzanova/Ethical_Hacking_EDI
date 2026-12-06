@@ -160,3 +160,27 @@ def test_build_external_scenarios_reports_class_counts():
     assert counts.get("BENIGN", 0) > 0
     assert built["stream_hash"]
     assert all(spec["scenario_id"].startswith("OTRF-LSASS-01-") for spec in built["specs"])
+
+
+from app.services.evaluator import run_evaluation_harness
+from app.services.external_dataset import build_external_scenarios
+from app.services.scenario_generator import persist_scenarios
+
+
+def test_external_scenarios_run_through_real_pipeline(test_db):
+    built = build_external_scenarios(DATA_DIR, "neutral", capture_ids=["LSASS-01"])
+    specs = built["specs"][:6]
+    rows = persist_scenarios(test_db, specs)
+    result = run_evaluation_harness(
+        test_db,
+        agent_type="TEST-External",
+        scenarios=rows,
+    )
+    assert result["scenarios_evaluated"] == 6
+    assert result["metric_source"] == "executed_investigation_pipeline"
+    assert result["synthetic"] is False
+    assert len(result["evaluation_records"]) == 6
+    expected = {spec["scenario_id"]: spec["expected_result"] for spec in specs}
+    for record in result["evaluation_records"]:
+        assert record.expected_class == expected[record.scenario_id]
+        assert record.predicted_class in {"MALICIOUS", "UNCERTAIN", "BENIGN"}
