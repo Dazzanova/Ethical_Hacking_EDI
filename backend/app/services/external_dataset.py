@@ -93,3 +93,77 @@ def load_manifest(
             )
         )
     return manifest, captures
+
+
+def iter_events(capture: Capture, data_dir: Path = DATA_DIR):
+    """Yield ``(timestamp, event)`` from a vendored JSONL capture."""
+    archive = data_dir / capture.file
+    with zipfile.ZipFile(archive) as bundle:
+        with bundle.open(capture.inner_file) as handle:
+            for raw in handle:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    event = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                stamp = event.get("TimeCreated") or event.get("@timestamp")
+                if not stamp:
+                    continue
+                try:
+                    yield parse_time(stamp), event
+                except ValueError:
+                    continue
+
+
+def build_windows(
+    events: Sequence[Tuple[datetime, Dict[str, Any]]],
+    window_seconds: int = WINDOW_SECONDS,
+) -> List[Tuple[datetime, datetime, List[Tuple[datetime, Dict[str, Any]]]]]:
+    """Bucket events into fixed windows, keeping empty windows."""
+    ordered = sorted(events, key=lambda item: item[0])
+    if not ordered:
+        return []
+    start = ordered[0][0]
+    buckets: Dict[int, List[Tuple[datetime, Dict[str, Any]]]] = {}
+    for stamp, event in ordered:
+        index = int((stamp - start).total_seconds() // window_seconds)
+        buckets.setdefault(index, []).append((stamp, event))
+    last = ordered[-1][0]
+    total = int((last - start).total_seconds() // window_seconds) + 1
+    windows = []
+    for index in range(total):
+        window_start = start + timedelta(seconds=index * window_seconds)
+        window_end = window_start + timedelta(seconds=window_seconds)
+        windows.append((window_start, window_end, buckets.get(index, [])))
+    return windows
+
+
+def classify_window(
+    window_start: datetime,
+    window_end: datetime,
+    attack_start: datetime,
+    attack_end: datetime,
+) -> str:
+    """Manifest-only label rule; never consults model telemetry."""
+    if window_start >= attack_start and window_end <= attack_end:
+        return "MALICIOUS"
+    if window_start < attack_end and window_end > attack_start:
+        return "UNCERTAIN"
+    return "BENIGN"
+
+
+def window_hash(
+    windows: Sequence[Tuple[datetime, datetime, Sequence[Tuple[datetime, Dict[str, Any]]]]],
+) -> str:
+    payload = [
+        {
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "events": len(events),
+        }
+        for start, end, events in windows
+    ]
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

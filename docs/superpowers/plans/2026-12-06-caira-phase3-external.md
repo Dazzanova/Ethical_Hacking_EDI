@@ -416,9 +416,9 @@ def test_windows_are_deterministic_and_cover_empty_minutes():
     ]
     windows = build_windows(events, window_seconds=60)
     assert len(windows) == 5
-    assert windows[0][2] == 2
-    assert windows[1][2] == 0
-    assert windows[4][2] == 1
+    assert len(windows[0][2]) == 2
+    assert len(windows[1][2]) == 0
+    assert len(windows[4][2]) == 1
     assert window_hash(windows) == window_hash(build_windows(events, window_seconds=60))
 
 
