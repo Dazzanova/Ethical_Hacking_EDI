@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "window_seconds": 60,
+  "blocklist": {
+    "file": "blocklist.txt",
+    "sha256": "ca8781b514cb6e6fb0e42c7daa3cf38edeb786a145a0b22bce9f46257a259d08",
+    "source_url": "https://raw.githubusercontent.com/stamparm/ipsum/master/ipsum.txt",
+    "source_license": "Unlicense",
+    "transform": "unique IPs whose IPsum score was >= 5 at vendoring time"
+  },
+  "captures": [
+    {
+      "capture_id": "LSASS-01",
+      "file": "captures/LSASS-01-logonpasswords.zip",
+      "inner_file": "metasploit_logonpasswords_lsass_memory_dump.json",
+      "sha256": "79045fcc5a8689efed8db4911cadc11b554ef8b0bed1428ee490bb8c3f2578e6",
+      "source_url": "https://github.com/OTRF/Security-Datasets/raw/master/datasets/compound/LSASS_campaign_01/metasploit_logonpasswords_lsass_memory_dump.zip",
+      "license": "MIT",
+      "capture_date": "2023-08-15",
+      "attack_start": "2023-08-15T09:53:46.118Z",
+      "attack_end": "2023-08-15T10:00:30Z",
+      "host": "MKT01.pandalab.com",
+      "asset_role": "standard",
+      "asset_criticality": 0.2,
+      "notes": "Mimikatz logonpasswords. Interval starts at first captured technique event and includes a 16s cleanup allowance."
+    },
+    {
+      "capture_id": "LSASS-02",
+      "file": "captures/LSASS-02-procdump.zip",
+      "inner_file": "metasploit_procdump_lsass_memory_dump.json",
+      "sha256": "2b32f11b1465f49df8bb4040652b001e4bb8a92de6ae7e84c2977abe68273f04",
+      "source_url": "https://github.com/OTRF/Security-Datasets/raw/master/datasets/compound/LSASS_campaign_02/metasploit_procdump_lsass_memory_dump.zip",
+      "license": "MIT",
+      "capture_date": "2023-08-15",
+      "attack_start": "2023-08-15T05:33:51.685Z",
+      "attack_end": "2023-08-15T05:41:00Z",
+      "host": "ACCT01.pandalab.com",
+      "asset_role": "production",
+      "asset_criticality": 0.6,
+      "notes": "Procdump LSASS dump. Last technique event 05:40:28; 32s cleanup allowance."
+    },
+    {
+      "capture_id": "LSASS-03",
+      "file": "captures/LSASS-03-comsvcs.zip",
+      "inner_file": "metasploit_comsvcs_lsass_memory_dump.json",
+      "sha256": "97a834cd72b0803d544c62cc45a41b18a4cc04a605735096be4bc5dad5e9fe7b",
+      "source_url": "https://github.com/OTRF/Security-Datasets/raw/master/datasets/compound/LSASS_campaign_03/metasploit_comsvcs_lsass_memory_dump.zip",
+      "license": "MIT",
+      "capture_date": "2023-08-18",
+      "attack_start": "2023-08-18T08:56:04.310Z",
+      "attack_end": "2023-08-18T09:04:00Z",
+      "host": "PRD01.pandalab.com",
+      "asset_role": "critical",
+      "asset_criticality": 0.95,
+      "notes": "Comsvcs minidump. Last technique event 09:03:23; 37s cleanup allowance. Post-09:04 activity is PowerShell operational logging."
+    },
+    {
+      "capture_id": "LSASS-04",
+      "file": "captures/LSASS-04-out-minidump.zip",
+      "inner_file": "metasploit_out-minidump_lsass_memory_dump.json",
+      "sha256": "d6150eab4013ed0a7fc9c6b7266187214706c543c9dc3a370603f524def5de63",
+      "source_url": "https://github.com/OTRF/Security-Datasets/raw/master/datasets/compound/LSASS_campaign_04/metasploit_out-minidump_lsass_memory_dump.zip",
+      "license": "MIT",
+      "capture_date": "2023-08-27",
+      "attack_start": "2023-08-27T03:04:13.260Z",
+      "attack_end": "2023-08-27T03:10:30Z",
+      "host": "IT01.pandalab.com",
+      "asset_role": "production",
+      "asset_criticality": 0.6,
+      "notes": "Out-minidump LSASS. Last technique event 03:09:49; 41s cleanup allowance. Post-attack activity is service and PowerShell logging."
+    }
+  ]
+}
