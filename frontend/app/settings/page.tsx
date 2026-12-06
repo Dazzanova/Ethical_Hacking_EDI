@@ -1,110 +1,76 @@
 "use client";
 
-import React from "react";
-import { Lock, Cpu, ShieldCheck, Database, CheckCircle2 } from "lucide-react";
+import Link from "next/link";
+import { Cpu, Database, Lock, ShieldCheck } from "lucide-react";
+import { PageHeader, Panel } from "@/components/ui";
+
+function Row({
+  icon: Icon,
+  title,
+  children,
+}: {
+  icon: any;
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "10px 0", borderBottom: "1px solid var(--rule)" }}>
+      <Icon style={{ width: 15, height: 15, color: "var(--signal)", flexShrink: 0, marginTop: 2 }} />
+      <div>
+        <div style={{ fontSize: 12, fontWeight: 600 }}>{title}</div>
+        <div style={{ fontSize: 10.5, color: "var(--muted)", lineHeight: 1.55, marginTop: 2 }}>{children}</div>
+      </div>
+    </div>
+  );
+}
 
 export default function SettingsPage() {
   return (
-    <div style={{ maxWidth: 680, display: "flex", flexDirection: "column", gap: 20 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 780 }}>
+      <PageHeader
+        eyebrow="System"
+        title="Settings"
+        subtitle="Configuration is environment-driven. This view reports the implemented safeguards; it does not expose provider credentials or mutate runtime policy."
+      />
 
-      {/* Page header */}
-      <div style={{ paddingBottom: 16, borderBottom: "1px solid var(--border-subtle)" }}>
-        <h1 style={{ fontSize: 15, fontWeight: 600, color: "var(--text-primary)", margin: 0, letterSpacing: "-0.01em" }}>
-          System Settings & Model Configuration
-        </h1>
-        <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-          Configured agent framework, active LLM model runtime, and system safeguards
+      <Panel title="Runtime" meta="Read-only view">
+        <Row icon={Cpu} title="Model provider">
+          Configured in the backend (<span className="mono">backend/config.yaml</span>): provider, model, base URL, and
+          temperature. The frontend never receives the API key. The live evaluation runner is the only path that
+          exercises a non-scripted model.
+        </Row>
+        <Row icon={Database} title="Persistence">
+          SQLAlchemy over SQLite for local development and PostgreSQL for the container path. Schema changes are applied
+          with Alembic; <span className="mono">alembic check</span> reports no pending operations at the evidence revision.
+        </Row>
+        <Row icon={ShieldCheck} title="Evidence trust">
+          Verified <span className="mono">1.0</span>, corroborated <span className="mono">0.6</span>, untrusted{" "}
+          <span className="mono">0.2</span>. The weighted score is compared against the active policy thresholds; the
+          thresholds shown elsewhere in the UI are read from <span className="mono">/evaluation/policy</span>.
+        </Row>
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 10, paddingTop: 10 }}>
+          <Lock style={{ width: 15, height: 15, color: "var(--warn)", flexShrink: 0, marginTop: 2 }} />
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 600, color: "var(--warn)" }}>Simulation safeguard</div>
+            <div style={{ fontSize: 10.5, color: "var(--muted)", lineHeight: 1.55, marginTop: 2 }}>
+              Containment is simulated by default. Real execution requires both an admin actor and{" "}
+              <span className="mono">CAIRA_ALLOW_REAL_ACTIONS=true</span>. Tier-2 candidate approval authorises the
+              policy override but does not bypass that guard.
+            </div>
+          </div>
+        </div>
+      </Panel>
+
+      <Panel title="Scope of claims">
+        <p style={{ fontSize: 11.5, color: "var(--muted)", lineHeight: 1.65 }}>
+          The evaluation uses authored fixtures and a synthetic rule baseline. It supports claims about the implemented
+          policy path and its measured behaviour on those fixtures. It does not establish external validity,
+          production accuracy, or superiority over deployed incident-response systems.
         </p>
-      </div>
-
-      {/* Configured Model Status */}
-      <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, overflow: "hidden" }}>
-        <div style={{ padding: "10px 16px", borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-elevated)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <span style={{ fontSize: 10, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em" }}>
-            Active AI Agent & LLM Configuration
-          </span>
-          <span style={{ fontSize: 10, padding: "2px 8px", borderRadius: 3, background: "rgba(52,211,153,0.1)", border: "1px solid rgba(52,211,153,0.25)", color: "#34d399", fontWeight: 600 }}>
-            LIVE RUNTIME
-          </span>
+        <div style={{ marginTop: 8 }}>
+          <Link href="/method" className="link" style={{ fontSize: 11.5 }}>Read the method and limits</Link>
         </div>
-
-        <div style={{ padding: "16px", display: "flex", flexDirection: "column", gap: 14 }}>
-          <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
-            <Cpu style={{ width: 18, height: 18, color: "var(--accent-blue)", flexShrink: 0, marginTop: 2 }} />
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-primary)", marginBottom: 2 }}>
-                Model: claude-3-5-sonnet-20240620
-              </div>
-              <div style={{ fontSize: 11, color: "var(--text-muted)", lineHeight: 1.5 }}>
-                LangGraph State Machine agent initialized with Anthropic API key (`ANTHROPIC_API_KEY`). Deterministic temperature=0.0.
-              </div>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", alignItems: "flex-start", gap: 12, borderTop: "1px solid var(--border-subtle)", paddingTop: 12 }}>
-            <Database style={{ width: 18, height: 18, color: "#34d399", flexShrink: 0, marginTop: 2 }} />
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-primary)", marginBottom: 2 }}>
-                Backend Persistence: SQLite / SQLAlchemy
-              </div>
-              <div style={{ fontSize: 11, color: "var(--text-muted)", lineHeight: 1.5 }}>
-                Integrated database backing with `log_entries`, `threat_intel_records`, `asset_records`, and `audit_trails`.
-              </div>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", alignItems: "flex-start", gap: 12, borderTop: "1px solid var(--border-subtle)", paddingTop: 12 }}>
-            <ShieldCheck style={{ width: 18, height: 18, color: "#fbbf24", flexShrink: 0, marginTop: 2 }} />
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-primary)", marginBottom: 2 }}>
-                Trust Engine & Cryptographic Audit
-              </div>
-              <div style={{ fontSize: 11, color: "var(--text-muted)", lineHeight: 1.5 }}>
-                Evidence trust weighting (Verified=1.0, Corroborated=0.6, Untrusted=0.2) paired with SHA-256 tamper-evident hash-chain audit logging.
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Safety lock notice */}
-      <div
-        style={{
-          background: "var(--bg-surface)",
-          border: "1px solid rgba(251,191,36,0.2)",
-          borderLeft: "3px solid #d97706",
-          borderRadius: 5,
-          padding: "12px 16px",
-          display: "flex",
-          alignItems: "center",
-          gap: 10,
-        }}
-      >
-        <Lock style={{ width: 14, height: 14, color: "#d97706", flexShrink: 0 }} />
-        <div>
-          <div style={{ fontSize: 11, fontWeight: 700, color: "#d97706", marginBottom: 2, letterSpacing: "0.03em" }}>
-            Simulation Mode Safety Lock — Active & Enforced
-          </div>
-          <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-            All containment commands are routed to isolated simulation logs to prevent unauthorized production disruption.
-          </div>
-        </div>
-        <span
-          style={{
-            marginLeft: "auto",
-            fontSize: 10,
-            fontWeight: 700,
-            padding: "2px 8px",
-            borderRadius: 3,
-            background: "rgba(251,191,36,0.1)",
-            border: "1px solid rgba(251,191,36,0.25)",
-            color: "#fbbf24",
-            flexShrink: 0,
-          }}
-        >
-          ENFORCED
-        </span>
-      </div>
+      </Panel>
     </div>
   );
 }

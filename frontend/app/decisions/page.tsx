@@ -1,18 +1,16 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { Lock, Sliders, History } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Lock } from "lucide-react";
 import { fetchAllDecisions } from "@/lib/api";
 import { useConfidencePolicy, type ConfidencePolicy } from "@/lib/useConfidencePolicy";
+import { Badge, Empty, PageHeader, Panel, formatTime, toneForClassification } from "@/components/ui";
 
 interface DecisionRule {
   range: string;
   label: "MALICIOUS" | "UNCERTAIN" | "BENIGN";
   action: string;
   description: string;
-  color: string;
-  bg: string;
-  border: string;
 }
 
 function buildDecisionRules(policy: ConfidencePolicy): DecisionRule[] {
@@ -24,29 +22,20 @@ function buildDecisionRules(policy: ConfidencePolicy): DecisionRule[] {
     {
       range: `≥ ${malicious}`,
       label: "MALICIOUS",
-      action: "Initiate Simulated Containment",
-      description: "Confidence meets the malicious threshold. Automated containment is triggered in simulation mode. No real infrastructure is modified.",
-      color: "#f87171",
-      bg: "rgba(248,113,113,0.08)",
-      border: "rgba(248,113,113,0.25)",
+      action: "Simulated containment",
+      description: "Confidence meets the malicious threshold. Containment is simulated by default; real execution requires an admin actor and the real-actions environment flag.",
     },
     {
       range: `${uncertain} – ${belowMalicious}`,
       label: "UNCERTAIN",
-      action: "Escalate to Tier-2 Analyst",
-      description: "Confidence falls within the inconclusive band. Evidence is present but insufficient for automated action. Human review is required.",
-      color: "#fbbf24",
-      bg: "rgba(251,191,36,0.08)",
-      border: "rgba(251,191,36,0.25)",
+      action: "Escalate to Tier-2",
+      description: "Evidence is present but insufficient for automated containment. Human review is required.",
     },
     {
       range: `< ${uncertain}`,
       label: "BENIGN",
-      action: "Log and Monitor",
-      description: "Confidence is below the action threshold. Current evidence does not support active containment or escalation.",
-      color: "#34d399",
-      bg: "rgba(52,211,153,0.08)",
-      border: "rgba(52,211,153,0.25)",
+      action: "Log and monitor",
+      description: "Confidence is below the action threshold. Current evidence does not support containment or escalation.",
     },
   ];
 }
@@ -63,53 +52,30 @@ function ThresholdBar({ score, policy }: { score: number; policy: ConfidencePoli
   const rule = getDecisionRule(score, rules, policy);
   const uncertainPct = policy.uncertain_threshold * 100;
   const maliciousPct = policy.malicious_threshold * 100;
+  const tone = rule.label === "MALICIOUS" ? "var(--danger)" : rule.label === "UNCERTAIN" ? "var(--warn)" : "var(--ok)";
 
   return (
     <div>
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "var(--text-muted)", marginBottom: 6 }}>
-        <span style={{ color: "#34d399" }}>BENIGN &lt;{policy.uncertain_threshold.toFixed(2)}</span>
-        <span style={{ color: "#fbbf24" }}>UNCERTAIN {policy.uncertain_threshold.toFixed(2)}–{Math.max(0, policy.malicious_threshold - 0.01).toFixed(2)}</span>
-        <span style={{ color: "#f87171" }}>MALICIOUS ≥{policy.malicious_threshold.toFixed(2)}</span>
+      <div className="mono" style={{ display: "flex", justifyContent: "space-between", fontSize: 9.5, color: "var(--muted)", marginBottom: 5 }}>
+        <span style={{ color: "var(--ok)" }}>BENIGN &lt; {policy.uncertain_threshold.toFixed(2)}</span>
+        <span style={{ color: "var(--warn)" }}>UNCERTAIN {policy.uncertain_threshold.toFixed(2)}–{Math.max(0, policy.malicious_threshold - 0.01).toFixed(2)}</span>
+        <span style={{ color: "var(--danger)" }}>MALICIOUS ≥ {policy.malicious_threshold.toFixed(2)}</span>
       </div>
 
-      <div style={{ position: "relative", height: 8, borderRadius: 2, background: "var(--border-subtle)", overflow: "hidden" }}>
-        <div style={{ position: "absolute", left: 0, top: 0, width: `${uncertainPct}%`, height: "100%", background: "rgba(52,211,153,0.12)" }} />
-        <div style={{ position: "absolute", left: `${uncertainPct}%`, top: 0, width: `${maliciousPct - uncertainPct}%`, height: "100%", background: "rgba(251,191,36,0.12)" }} />
-        <div style={{ position: "absolute", left: `${maliciousPct}%`, top: 0, width: `${100 - maliciousPct}%`, height: "100%", background: "rgba(248,113,113,0.12)" }} />
-        <div
-          style={{
-            position: "absolute",
-            left: 0,
-            top: 0,
-            width: `${pct}%`,
-            height: "100%",
-            background: rule.color,
-            opacity: 0.6,
-            transition: "width 0.2s ease",
-          }}
-        />
-        <div style={{ position: "absolute", left: `${uncertainPct}%`, top: 0, width: 1, height: "100%", background: "var(--bg-surface)" }} />
-        <div style={{ position: "absolute", left: `${maliciousPct}%`, top: 0, width: 1, height: "100%", background: "var(--bg-surface)" }} />
+      <div className="meter-track" style={{ height: 8 }}>
+        <div style={{ position: "absolute", inset: 0, background: "var(--ok-soft)" }} />
+        <div style={{ position: "absolute", left: `${uncertainPct}%`, width: `${maliciousPct - uncertainPct}%`, top: 0, bottom: 0, background: "var(--warn-soft)" }} />
+        <div style={{ position: "absolute", left: `${maliciousPct}%`, right: 0, top: 0, bottom: 0, background: "var(--danger-soft)" }} />
+        <div className="meter-fill" style={{ width: `${pct}%`, background: tone, opacity: 0.7, transition: "width 0.15s ease" }} />
+        <div style={{ position: "absolute", left: `${uncertainPct}%`, top: 0, bottom: 0, width: 1, background: "var(--surface)" }} />
+        <div style={{ position: "absolute", left: `${maliciousPct}%`, top: 0, bottom: 0, width: 1, background: "var(--surface)" }} />
       </div>
 
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "var(--text-muted)", marginTop: 4 }}>
+      <div className="mono" style={{ display: "flex", justifyContent: "space-between", fontSize: 9.5, color: "var(--muted)", marginTop: 4 }}>
         <span>0.00</span>
-        <span style={{ color: rule.color, fontWeight: 600, fontFamily: "monospace" }}>
-          ▲ {score.toFixed(2)}
-        </span>
+        <span style={{ color: tone, fontWeight: 600 }}>▲ {score.toFixed(2)}</span>
         <span>1.00</span>
       </div>
-    </div>
-  );
-}
-
-function SectionLabel({ label }: { label: string }) {
-  return (
-    <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
-      <span style={{ fontSize: 10, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em", whiteSpace: "nowrap" }}>
-        {label}
-      </span>
-      <div style={{ flex: 1, height: 1, background: "var(--border-subtle)" }} />
     </div>
   );
 }
@@ -117,7 +83,7 @@ function SectionLabel({ label }: { label: string }) {
 export default function DecisionCenterPage() {
   const policy = useConfidencePolicy();
   const decisionRules = buildDecisionRules(policy);
-  const [testScore, setTestScore] = useState(0.84);
+  const [testScore, setTestScore] = useState(0.5);
   const [realDecisions, setRealDecisions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -136,215 +102,110 @@ export default function DecisionCenterPage() {
   const rule = getDecisionRule(testScore, decisionRules, policy);
 
   return (
-    <div style={{ maxWidth: 900, display: "flex", flexDirection: "column", gap: 20 }}>
-
-      {/* Page header */}
-      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", paddingBottom: 16, borderBottom: "1px solid var(--border-subtle)" }}>
-        <div>
-          <h1 style={{ fontSize: 15, fontWeight: 600, color: "var(--text-primary)", margin: 0, letterSpacing: "-0.01em" }}>
-            Decision Center & Calibration Engine
-          </h1>
-          <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-            Deterministic thresholds · Real DB Decision Records · Controlled action core
-          </p>
-        </div>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            padding: "5px 10px",
-            borderRadius: 3,
-            background: "rgba(251,191,36,0.06)",
-            border: "1px solid rgba(251,191,36,0.18)",
-          }}
-        >
-          <Lock style={{ width: 11, height: 11, color: "#d97706" }} />
-          <span style={{ fontSize: 10, fontWeight: 600, color: "#d97706" }}>SIMULATION MODE</span>
-        </div>
-      </div>
-
-      {/* 1. REAL DECISION HISTORY FROM DATABASE */}
-      <SectionLabel label={`Live Database Decision History (${realDecisions.length})`} />
-
-      <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, overflow: "hidden" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-          <thead>
-            <tr style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-elevated)" }}>
-              {["Alert ID", "Confidence", "Classification", "Action Taken", "Scoring Method", "Timestamp"].map((h) => (
-                <th
-                  key={h}
-                  style={{
-                    padding: "8px 14px",
-                    textAlign: "left",
-                    fontSize: 10,
-                    fontWeight: 600,
-                    color: "var(--text-muted)",
-                    textTransform: "uppercase",
-                    letterSpacing: "0.06em",
-                  }}
-                >
-                  {h}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {loading && (
-              <tr>
-                <td colSpan={6} style={{ padding: "20px", textAlign: "center", color: "var(--text-muted)", fontSize: 12 }}>
-                  Loading decision history...
-                </td>
-              </tr>
-            )}
-
-            {!loading && realDecisions.map((d: any) => {
-              const dRule = getDecisionRule(d.confidence || 0, decisionRules, policy);
-              return (
-                <tr key={d.id} style={{ borderBottom: "1px solid var(--bg-surface)" }}>
-                  <td style={{ padding: "10px 14px", fontFamily: "monospace", fontSize: 11, color: "var(--accent-blue)" }}>
-                    {d.alert_id}
-                  </td>
-                  <td style={{ padding: "10px 14px", fontFamily: "monospace", fontWeight: 700, color: dRule.color }}>
-                    {((d.confidence || 0) * 100).toFixed(0)}%
-                  </td>
-                  <td style={{ padding: "10px 14px" }}>
-                    <span
-                      style={{
-                        fontSize: 10,
-                        fontWeight: 600,
-                        padding: "2px 8px",
-                        borderRadius: 3,
-                        background: dRule.bg,
-                        border: `1px solid ${dRule.border}`,
-                        color: dRule.color,
-                      }}
-                    >
-                      {d.classification}
-                    </span>
-                  </td>
-                  <td style={{ padding: "10px 14px", color: "var(--text-primary)", fontWeight: 500 }}>
-                    {d.action}
-                  </td>
-                  <td style={{ padding: "10px 14px", fontSize: 10, color: "var(--text-muted)", fontFamily: "monospace" }}>
-                    {d.scoring_method || "WEIGHTED_TRUST"}
-                  </td>
-                  <td style={{ padding: "10px 14px", fontSize: 10, color: "var(--text-muted)", fontFamily: "monospace" }}>
-                    {d.timestamp?.substring(0, 19)}
-                  </td>
-                </tr>
-              );
-            })}
-
-            {!loading && realDecisions.length === 0 && (
-              <tr>
-                <td colSpan={6} style={{ padding: "24px", textAlign: "center", color: "var(--text-muted)", fontSize: 12 }}>
-                  No decision records found in database. Ingest an alert and run an investigation.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {/* 2. EXPLORATORY CONFIDENCE SIMULATOR */}
-      <SectionLabel label="Exploratory Confidence Simulator (Interactive Sandbox)" />
-
-      <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "16px 20px", display: "flex", flexDirection: "column", gap: 14 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-            Interactive sandbox: drag slider to test how confidence values trigger deterministic decision thresholds.
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 1100 }}>
+      <PageHeader
+        eyebrow="Investigate"
+        title="Decision center"
+        subtitle="Deterministic thresholds applied to persisted decision records. The sandbox below is explanatory and does not write decisions."
+        actions={
+          <span className="badge badge-warn">
+            <Lock style={{ width: 9, height: 9 }} /> SIMULATION DEFAULT
           </span>
-          <span style={{ fontFamily: "monospace", fontSize: 20, fontWeight: 700, color: rule.color, letterSpacing: "-0.02em" }}>
-            {Math.round(testScore * 100)}%
-          </span>
-        </div>
+        }
+      />
 
-        <input
-          type="range"
-          min="0.00"
-          max="1.00"
-          step="0.01"
-          value={testScore}
-          onChange={(e) => setTestScore(parseFloat(e.target.value))}
-          style={{ width: "100%", cursor: "pointer", accentColor: rule.color }}
-        />
+      <Panel title="Decision history" meta={`${realDecisions.length} records`} flush>
+        {loading ? (
+          <div className="empty">Loading decision history…</div>
+        ) : realDecisions.length === 0 ? (
+          <Empty title="No decision records">
+            Ingest an alert and run an investigation to create a decision.
+          </Empty>
+        ) : (
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Alert</th>
+                <th>Confidence</th>
+                <th>Classification</th>
+                <th>Action taken</th>
+                <th>Scoring method</th>
+                <th>Timestamp</th>
+              </tr>
+            </thead>
+            <tbody>
+              {realDecisions.map((decision) => {
+                const decisionRule = getDecisionRule(decision.confidence || 0, decisionRules, policy);
+                return (
+                  <tr key={decision.id} className="data-row">
+                    <td className="mono" style={{ fontSize: 10.5, color: "var(--signal)" }}>{decision.alert_id}</td>
+                    <td className="mono" style={{ fontSize: 11, fontWeight: 600 }}>{((decision.confidence || 0) * 100).toFixed(0)}%</td>
+                    <td><Badge tone={toneForClassification(decision.classification)}>{decision.classification}</Badge></td>
+                    <td style={{ fontSize: 11 }}>{decision.action}</td>
+                    <td className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>{decision.scoring_method || "WEIGHTED_TRUST"}</td>
+                    <td className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>{formatTime(decision.timestamp)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </Panel>
 
-        <ThresholdBar score={testScore} policy={policy} />
-      </div>
-
-      {/* Triggered rule banner */}
-      <div
-        style={{
-          background: "var(--bg-surface)",
-          border: `1px solid ${rule.border}`,
-          borderLeft: `3px solid ${rule.color}`,
-          borderRadius: 5,
-          padding: "16px 20px",
-          display: "grid",
-          gridTemplateColumns: "auto 1fr",
-          gap: "0 24px",
-          alignItems: "center",
-        }}
-      >
-        <div style={{ textAlign: "center", paddingRight: 20, borderRight: "1px solid var(--border-subtle)" }}>
-          <div style={{ fontSize: 10, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em", marginBottom: 6 }}>
-            Classification
+      <Panel title="Confidence sandbox" meta="Local only · writes nothing">
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+            <span style={{ fontSize: 11, color: "var(--muted)" }}>
+              Move the score to see which deterministic band and action the policy selects.
+            </span>
+            <span className="mono" style={{ fontSize: 22, fontWeight: 600 }}>
+              {Math.round(testScore * 100)}%
+            </span>
           </div>
-          <span
+
+          <input
+            type="range"
+            min="0.00"
+            max="1.00"
+            step="0.01"
+            value={testScore}
+            onChange={(event) => setTestScore(parseFloat(event.target.value))}
+            style={{ width: "100%", accentColor: "var(--signal)" }}
+          />
+
+          <ThresholdBar score={testScore} policy={policy} />
+        </div>
+      </Panel>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 10 }}>
+        {decisionRules.map((item) => (
+          <div
+            key={item.label}
+            className="panel"
             style={{
-              display: "inline-block",
-              fontSize: 13,
-              fontWeight: 700,
-              padding: "3px 12px",
-              borderRadius: 3,
-              background: rule.bg,
-              border: `1px solid ${rule.border}`,
-              color: rule.color,
-              letterSpacing: "0.05em",
+              padding: 12,
+              borderLeft: `3px solid ${item.label === "MALICIOUS" ? "var(--danger)" : item.label === "UNCERTAIN" ? "var(--warn)" : "var(--ok)"}`,
             }}
           >
-            {rule.label}
-          </span>
-          <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 6 }}>
-            Range: <span style={{ fontFamily: "monospace", color: "var(--text-muted)" }}>{rule.range}</span>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <Badge tone={toneForClassification(item.label)}>{item.label}</Badge>
+              <span className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>{item.range}</span>
+            </div>
+            <div style={{ marginTop: 7, fontSize: 12, fontWeight: 600 }}>{item.action}</div>
+            <p style={{ marginTop: 4, fontSize: 10.5, color: "var(--muted)", lineHeight: 1.55 }}>{item.description}</p>
           </div>
-        </div>
-
-        <div>
-          <div style={{ fontSize: 10, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em", marginBottom: 6 }}>
-            Selected Action
-          </div>
-          <div style={{ fontSize: 14, fontWeight: 700, color: "#d1dae8", marginBottom: 6 }}>
-            {rule.action}
-          </div>
-          <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)", lineHeight: 1.6 }}>
-            {rule.description}
-          </p>
-        </div>
+        ))}
       </div>
 
-      {/* Simulation safeguard notice */}
-      <div
-        style={{
-          background: "var(--bg-surface)",
-          border: "1px solid rgba(251,191,36,0.2)",
-          borderLeft: "3px solid #d97706",
-          borderRadius: 5,
-          padding: "12px 16px",
-          display: "flex",
-          gap: 12,
-          alignItems: "flex-start",
-        }}
-      >
-        <Lock style={{ width: 14, height: 14, color: "#d97706", flexShrink: 0, marginTop: 2 }} />
-        <div>
-          <div style={{ fontSize: 11, fontWeight: 700, color: "#d97706", marginBottom: 4, letterSpacing: "0.03em" }}>
-            Simulation Mode Safeguard
+      <div className="panel" style={{ padding: "10px 12px", borderLeft: "3px solid var(--warn)" }}>
+        <div style={{ display: "flex", gap: 8 }}>
+          <Lock style={{ width: 12, height: 12, color: "var(--warn)", flexShrink: 0, marginTop: 2 }} />
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 600, color: "var(--warn)" }}>Simulation safeguard</div>
+            <p style={{ fontSize: 10.5, color: "var(--muted)", lineHeight: 1.55, marginTop: 2 }}>
+              Containment commands are routed to isolated simulation records. No firewall, host, or identity change occurs unless an admin explicitly enables real actions.
+            </p>
           </div>
-          <p style={{ margin: 0, fontSize: 11, color: "var(--text-muted)", lineHeight: 1.6 }}>
-            CAIRA guarantees zero accidental disruption to enterprise production systems by routing all containment commands into isolated simulation logs. No network changes or firewall rules are applied.
-          </p>
         </div>
       </div>
     </div>

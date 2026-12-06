@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { UserCheck, CheckCircle2, RefreshCw, AlertTriangle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, RefreshCw, UserCheck } from "lucide-react";
 import {
   activatePolicyVersion,
   claimTier2Alert,
@@ -10,6 +10,7 @@ import {
   recalibratePolicy,
   resolveTier2Alert,
 } from "@/lib/api";
+import { Badge, Empty, PageHeader, Panel, formatTime } from "@/components/ui";
 
 interface QueueItem {
   alert_id: string;
@@ -163,219 +164,164 @@ export default function Tier2Page() {
   };
 
   return (
-    <div style={{ maxWidth: 1000, display: "flex", flexDirection: "column", gap: 20 }}>
-      <div style={{ paddingBottom: 16, borderBottom: "1px solid var(--border-subtle)" }}>
-        <h1 style={{ fontSize: 15, fontWeight: 600, color: "var(--text-primary)", margin: 0 }}>
-          Tier-2 Analyst Queue
-        </h1>
-        <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-          Review escalated investigations, record verdicts, and recalibrate the confidence policy from accumulated labels.
-        </p>
-      </div>
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 1240 }}>
+      <PageHeader
+        eyebrow="Operate"
+        title="Tier-2 queue"
+        subtitle="Review escalated investigations, record verdicts, and recalibrate the confidence policy from accumulated labels. Policy changes are audited."
+        actions={
+          <>
+            <button className="btn" onClick={() => load()}>
+              <RefreshCw style={{ width: 11, height: 11 }} /> Refresh
+            </button>
+            <button className="btn" onClick={() => handleRecalibrate(false)}>Preview recalibration</button>
+            <button className="btn btn-primary" onClick={() => handleRecalibrate(true)} disabled={!recalibration || recalibration.samples === 0}>
+              Apply proposed policy
+            </button>
+          </>
+        }
+      />
 
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <label style={{ fontSize: 11, color: "var(--text-muted)" }}>Analyst</label>
-        <input
-          value={analyst}
-          onChange={(event) => setAnalyst(event.target.value)}
-          style={{
-            padding: "6px 10px",
-            fontSize: 11,
-            background: "var(--bg-elevated)",
-            border: "1px solid var(--border-subtle)",
-            borderRadius: 4,
-            color: "var(--text-primary)",
-            width: 240,
-          }}
-        />
-        <button className="btn-secondary" onClick={() => load()} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-          <RefreshCw style={{ width: 11, height: 11 }} /> Refresh
-        </button>
-        <button className="btn-secondary" onClick={() => handleRecalibrate(false)}>
-          Preview recalibration
-        </button>
-        <button
-          className="btn-primary"
-          onClick={() => handleRecalibrate(true)}
-          disabled={!recalibration || recalibration.samples === 0}
-        >
-          Apply proposed policy
-        </button>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <label className="eyebrow" htmlFor="analyst">Analyst</label>
+        <input id="analyst" className="field" value={analyst} onChange={(event) => setAnalyst(event.target.value)} style={{ width: 230 }} />
+        <span style={{ fontSize: 10.5, color: "var(--muted)" }}>Actor identity is sent with claim, resolve, and activation requests.</span>
       </div>
 
       {message && (
-        <div style={{ fontSize: 11, color: "var(--text-secondary)", background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 4, padding: "8px 12px" }}>
+        <div style={{ padding: "7px 10px", background: "var(--surface-2)", border: "1px solid var(--rule)", borderRadius: 2, fontSize: 11, color: "var(--ink-2)" }}>
           {message}
         </div>
       )}
 
       {recalibration && recalibration.samples > 0 && (
-        <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "12px 16px", fontSize: 11, color: "var(--text-secondary)" }}>
-          <strong style={{ color: "var(--text-primary)" }}>Recalibration preview</strong> · {recalibration.samples} labels ·
-          accuracy {(recalibration.before.accuracy * 100).toFixed(0)}% → {(recalibration.after.accuracy * 100).toFixed(0)}%
-          · uncertain {recalibration.proposed.uncertain_threshold.toFixed(2)} / malicious {recalibration.proposed.malicious_threshold.toFixed(2)}
-          {recalibration.applied ? " · applied" : ""}
+        <div className="panel" style={{ padding: "9px 11px" }}>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", fontSize: 11 }}>
+            <strong style={{ fontSize: 11 }}>Recalibration preview</strong>
+            <span className="badge">{recalibration.samples} labels</span>
+            <span>accuracy <span className="mono">{(recalibration.before.accuracy * 100).toFixed(0)}% → {(recalibration.after.accuracy * 100).toFixed(0)}%</span></span>
+            <span>uncertain <span className="mono">{recalibration.proposed.uncertain_threshold.toFixed(2)}</span></span>
+            <span>malicious <span className="mono">{recalibration.proposed.malicious_threshold.toFixed(2)}</span></span>
+            {recalibration.applied && <Badge tone="ok">applied</Badge>}
+          </div>
         </div>
       )}
 
-      {versions.length > 0 && (
-        <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, overflow: "hidden" }}>
-          <div style={{ padding: "10px 14px", borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-elevated)", fontSize: 10, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.06em" }}>
-            Persisted policy versions
-          </div>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
-            <thead>
-              <tr style={{ borderBottom: "1px solid var(--border-subtle)" }}>
-                {["Version", "Thresholds", "Labels", "Accuracy", "Applied", "Created By", ""].map((heading) => (
-                  <th key={heading} style={{ padding: "7px 14px", textAlign: "left", fontSize: 9, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase" }}>
-                    {heading}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {versions.map((item) => (
-                <tr key={item.version} style={{ borderBottom: "1px solid var(--bg-surface)" }}>
-                  <td style={{ padding: "7px 14px", fontFamily: "monospace", color: "var(--accent-blue)" }}>{item.version}</td>
-                  <td style={{ padding: "7px 14px", fontFamily: "monospace", color: "var(--text-secondary)" }}>
-                    {item.uncertain_threshold.toFixed(2)} / {item.malicious_threshold.toFixed(2)}
-                  </td>
-                  <td style={{ padding: "7px 14px", color: "var(--text-muted)" }}>{item.samples}</td>
-                  <td style={{ padding: "7px 14px", color: "#34d399" }}>{(item.after_accuracy * 100).toFixed(0)}%</td>
-                  <td style={{ padding: "7px 14px", color: item.applied ? "#34d399" : "var(--text-muted)" }}>{item.applied ? "ACTIVE" : "—"}</td>
-                  <td style={{ padding: "7px 14px", color: "var(--text-muted)" }}>{item.created_by}</td>
-                  <td style={{ padding: "7px 14px" }}>
-                    {!item.applied && (
-                      <button className="btn-secondary" style={{ fontSize: 10 }} onClick={() => handleActivateVersion(item.version)}>
-                        Activate
-                      </button>
-                    )}
-                  </td>
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.45fr) minmax(300px, 1fr)", gap: 12, alignItems: "start" }}>
+        <Panel title="Escalation queue" meta={`${queue.length} open`} flush>
+          {loading ? (
+            <div className="empty">Loading queue…</div>
+          ) : queue.length === 0 ? (
+            <Empty title="No unresolved escalations">The Tier-2 queue is clear.</Empty>
+          ) : (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Alert</th>
+                  <th>Type / asset</th>
+                  <th>Confidence</th>
+                  <th>Status</th>
+                  <th>Claimed by</th>
+                  <th />
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+              </thead>
+              <tbody>
+                {queue.map((item) => (
+                  <tr key={item.alert_id} className="data-row">
+                    <td className="mono" style={{ fontSize: 10.5, color: "var(--signal)" }}>{item.alert_id}</td>
+                    <td style={{ fontSize: 11 }}>
+                      {item.alert_type || "—"}
+                      {item.target_asset ? <span style={{ color: "var(--muted)" }}> · {item.target_asset}</span> : null}
+                    </td>
+                    <td className="mono" style={{ fontSize: 11, color: "var(--warn)", fontWeight: 600 }}>{(item.confidence * 100).toFixed(0)}%</td>
+                    <td><span className="badge">{item.status}</span></td>
+                    <td style={{ fontSize: 10.5, color: "var(--muted)" }}>{item.claimed_by || "—"}</td>
+                    <td style={{ textAlign: "right" }}>
+                      <div className="toolbar" style={{ justifyContent: "flex-end" }}>
+                        {item.status !== "CLAIMED" && (
+                          <button className="btn btn-sm" onClick={() => handleClaim(item)}>
+                            <UserCheck style={{ width: 10, height: 10 }} /> Claim
+                          </button>
+                        )}
+                        <button className="btn btn-primary btn-sm" onClick={() => setSelected(item)}>Resolve</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Panel>
 
-      <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, overflow: "hidden" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-          <thead>
-            <tr style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-elevated)" }}>
-              {["Alert", "Type", "Confidence", "Status", "Claimed By", "Actions"].map((heading) => (
-                <th
-                  key={heading}
-                  style={{
-                    padding: "8px 14px",
-                    textAlign: "left",
-                    fontSize: 10,
-                    fontWeight: 600,
-                    color: "var(--text-muted)",
-                    textTransform: "uppercase",
-                    letterSpacing: "0.06em",
-                  }}
-                >
-                  {heading}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {loading && (
-              <tr>
-                <td colSpan={6} style={{ padding: 20, textAlign: "center", color: "var(--text-muted)" }}>
-                  Loading queue…
-                </td>
-              </tr>
-            )}
-            {!loading && queue.length === 0 && (
-              <tr>
-                <td colSpan={6} style={{ padding: 20, textAlign: "center", color: "var(--text-muted)" }}>
-                  No unresolved escalations.
-                </td>
-              </tr>
-            )}
-            {queue.map((item) => (
-              <tr key={item.alert_id} style={{ borderBottom: "1px solid var(--bg-surface)" }}>
-                <td style={{ padding: "9px 14px", fontFamily: "monospace", color: "var(--accent-blue)" }}>
-                  {item.alert_id}
-                </td>
-                <td style={{ padding: "9px 14px", color: "var(--text-secondary)" }}>
-                  {item.alert_type || "—"} {item.target_asset ? `· ${item.target_asset}` : ""}
-                </td>
-                <td style={{ padding: "9px 14px", fontFamily: "monospace", color: "#fbbf24" }}>
-                  {(item.confidence * 100).toFixed(0)}%
-                </td>
-                <td style={{ padding: "9px 14px" }}>
-                  <span style={{ fontSize: 10, fontWeight: 600, color: item.status === "CLAIMED" ? "#fbbf24" : "var(--text-muted)" }}>
-                    {item.status}
-                  </span>
-                </td>
-                <td style={{ padding: "9px 14px", color: "var(--text-muted)" }}>
-                  {item.claimed_by || "—"}
-                </td>
-                <td style={{ padding: "9px 14px", display: "flex", gap: 6 }}>
-                  {item.status !== "CLAIMED" && (
-                    <button className="btn-secondary" onClick={() => handleClaim(item)} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                      <UserCheck style={{ width: 11, height: 11 }} /> Claim
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <Panel title={selected ? `Resolve ${selected.alert_id}` : "Resolve an escalation"}>
+            {!selected ? (
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 6, fontSize: 11, color: "var(--muted)" }}>
+                <AlertTriangle style={{ width: 12, height: 12, marginTop: 1 }} />
+                Select Resolve on a queue row. A verdict requires a written rationale.
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+                <div className="toolbar">
+                  {["MALICIOUS", "UNCERTAIN", "BENIGN"].map((option) => (
+                    <button key={option} className={`btn btn-sm ${verdict === option ? "btn-primary" : ""}`} onClick={() => setVerdict(option)}>
+                      {option}
                     </button>
-                  )}
-                  <button className="btn-primary" onClick={() => setSelected(item)}>
-                    Resolve
+                  ))}
+                </div>
+                <textarea
+                  className="field"
+                  value={rationale}
+                  onChange={(event) => setRationale(event.target.value)}
+                  placeholder="Analyst rationale (required)"
+                  rows={4}
+                />
+                <div className="toolbar">
+                  <button className="btn btn-primary" onClick={handleResolve}>
+                    <CheckCircle2 style={{ width: 11, height: 11 }} /> Submit verdict
                   </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                  <button className="btn" onClick={() => setSelected(null)}>Cancel</button>
+                </div>
+              </div>
+            )}
+          </Panel>
 
-      {selected && (
-        <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "16px 18px", display: "flex", flexDirection: "column", gap: 10 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <AlertTriangle style={{ width: 14, height: 14, color: "#fbbf24" }} />
-            <strong style={{ fontSize: 12, color: "var(--text-primary)" }}>
-              Resolve {selected.alert_id}
-            </strong>
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            {["MALICIOUS", "UNCERTAIN", "BENIGN"].map((option) => (
-              <button
-                key={option}
-                onClick={() => setVerdict(option)}
-                className={verdict === option ? "btn-primary" : "btn-secondary"}
-                style={{ fontSize: 10 }}
-              >
-                {option}
-              </button>
-            ))}
-          </div>
-          <textarea
-            value={rationale}
-            onChange={(event) => setRationale(event.target.value)}
-            placeholder="Analyst rationale (required)"
-            rows={3}
-            style={{
-              width: "100%",
-              padding: "8px 10px",
-              fontSize: 11,
-              background: "var(--bg-elevated)",
-              border: "1px solid var(--border-subtle)",
-              borderRadius: 4,
-              color: "var(--text-primary)",
-              resize: "vertical",
-            }}
-          />
-          <div style={{ display: "flex", gap: 8 }}>
-            <button className="btn-primary" onClick={handleResolve} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <CheckCircle2 style={{ width: 11, height: 11 }} /> Submit verdict
-            </button>
-            <button className="btn-secondary" onClick={() => setSelected(null)}>
-              Cancel
-            </button>
-          </div>
+          <Panel title="Policy versions" meta={`${versions.length} persisted`} flush>
+            {versions.length === 0 ? (
+              <Empty title="No persisted versions">Apply a recalibration to create one.</Empty>
+            ) : (
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Version</th>
+                    <th>Thresholds</th>
+                    <th>Labels</th>
+                    <th>Acc.</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {versions.map((item) => (
+                    <tr key={item.version}>
+                      <td className="mono" style={{ fontSize: 10, color: "var(--signal)" }}>{item.version}</td>
+                      <td className="mono" style={{ fontSize: 10 }}>{item.uncertain_threshold.toFixed(2)} / {item.malicious_threshold.toFixed(2)}</td>
+                      <td className="mono" style={{ fontSize: 10 }}>{item.samples}</td>
+                      <td className="mono" style={{ fontSize: 10, color: "var(--ok)" }}>{(item.after_accuracy * 100).toFixed(0)}%</td>
+                      <td style={{ textAlign: "right" }}>
+                        {item.applied ? (
+                          <Badge tone="ok">ACTIVE</Badge>
+                        ) : (
+                          <button className="btn btn-sm" onClick={() => handleActivateVersion(item.version)}>Activate</button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </Panel>
         </div>
-      )}
+      </div>
     </div>
   );
 }

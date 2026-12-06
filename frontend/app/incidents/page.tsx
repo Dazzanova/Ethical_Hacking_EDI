@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Layers, ShieldCheck, ShieldAlert, RefreshCw } from "lucide-react";
+import { Layers, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
 import {
   approveContainmentCandidate,
   executeIncidentAction,
@@ -12,6 +12,7 @@ import {
   rejectContainmentCandidate,
   simulateIncidentAction,
 } from "@/lib/api";
+import { Badge, Empty, PageHeader, Panel, formatTime, toneForSeverity } from "@/components/ui";
 
 interface Incident {
   incident_id: string;
@@ -64,12 +65,7 @@ interface ContainmentCandidate {
   user?: string;
 }
 
-const SEVERITY_COLOR: Record<string, string> = {
-  CRITICAL: "#f87171",
-  HIGH: "#fb923c",
-  MEDIUM: "#fbbf24",
-  LOW: "#34d399",
-};
+const ACTIONS = ["MONITOR", "ESCALATE", "BLOCK_IP", "ISOLATE_HOST", "DISABLE_USER"];
 
 export default function IncidentsPage() {
   const [incidents, setIncidents] = useState<Incident[]>([]);
@@ -217,214 +213,217 @@ export default function IncidentsPage() {
   };
 
   return (
-    <div style={{ maxWidth: 1100, display: "flex", flexDirection: "column", gap: 20 }}>
-      <div style={{ paddingBottom: 16, borderBottom: "1px solid var(--border-subtle)" }}>
-        <h1 style={{ fontSize: 15, fontWeight: 600, color: "var(--text-primary)", margin: 0 }}>
-          Correlated Incidents
-        </h1>
-        <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-          Alerts sharing an entity inside the correlation window are grouped into one incident. Actions are gated by confidence, asset criticality, and approval.
-        </p>
-      </div>
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 1240 }}>
+      <PageHeader
+        eyebrow="Operate"
+        title="Incidents"
+        subtitle="Alerts sharing an entity inside the correlation window are grouped here. Actions remain gated by confidence, asset criticality, and approval. Simulation is the default path."
+        actions={
+          <button className="btn" onClick={load}>
+            <RefreshCw style={{ width: 11, height: 11 }} /> Refresh
+          </button>
+        }
+      />
 
       {message && (
-        <div style={{ fontSize: 11, color: "var(--text-secondary)", background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 4, padding: "8px 12px" }}>
+        <div style={{ padding: "7px 10px", background: "var(--surface-2)", border: "1px solid var(--rule)", borderRadius: 2, fontSize: 11, color: "var(--ink-2)" }}>
           {message}
         </div>
       )}
 
       {adapterInfo && (
-        <div style={{ fontSize: 10, color: "var(--text-muted)", display: "flex", gap: 14, flexWrap: "wrap" }}>
-          <span>Adapter: <strong style={{ color: "var(--text-secondary)" }}>{adapterInfo.configured}</strong></span>
-          <span>Real actions: <strong style={{ color: adapterInfo.real_actions_enabled ? "#34d399" : "#fbbf24" }}>{adapterInfo.real_actions_enabled ? "ENABLED" : "disabled"}</strong></span>
-          <span>Webhook: <strong style={{ color: adapterInfo.webhook_configured ? "#34d399" : "var(--text-muted)" }}>{adapterInfo.webhook_configured ? "configured" : "not configured"}</strong></span>
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", fontSize: 10.5, color: "var(--muted)" }}>
+          <span>Adapter <span className="mono" style={{ color: "var(--ink-2)" }}>{adapterInfo.configured}</span></span>
+          <span>Real actions <span className={`badge badge-${adapterInfo.real_actions_enabled ? "ok" : "warn"}`}>{adapterInfo.real_actions_enabled ? "ENABLED" : "disabled"}</span></span>
+          <span>Webhook <span className={`badge badge-${adapterInfo.webhook_configured ? "ok" : "neutral"}`}>{adapterInfo.webhook_configured ? "configured" : "not configured"}</span></span>
         </div>
       )}
 
-      {candidates.length > 0 && (
-        <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "12px 16px", display: "flex", flexDirection: "column", gap: 10 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <ShieldAlert style={{ width: 13, height: 13, color: "#fbbf24" }} />
-            <strong style={{ fontSize: 12, color: "var(--text-primary)" }}>Containment Candidates</strong>
-            <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
-              Severe technique in the uncertain band. Approval is an audited override; simulation is the default.
-            </span>
+      <Panel
+        title="Containment candidates"
+        meta={candidates.length ? `${candidates.length} pending` : "none pending"}
+        flush
+      >
+        {candidates.length === 0 ? (
+          <Empty title="No candidates awaiting approval">
+            A candidate is created only for an uncertain alert carrying a reviewed severe technique. Approval is an audited override; rejection never executes an action.
+          </Empty>
+        ) : (
+          <div>
+            {candidates.map((candidate) => (
+              <div
+                key={candidate.candidate_id}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  flexWrap: "wrap",
+                  padding: "9px 12px",
+                  borderBottom: "1px solid var(--surface-2)",
+                }}
+              >
+                <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+                    <ShieldAlert style={{ width: 12, height: 12, color: "var(--warn)" }} />
+                    <span className="mono" style={{ fontSize: 10.5, color: "var(--signal)", fontWeight: 600 }}>{candidate.candidate_id}</span>
+                    <span className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>{candidate.alert_id}</span>
+                    <Badge tone={toneForSeverity(candidate.severity)}>{candidate.severity || "—"}</Badge>
+                  </div>
+                  <div style={{ fontSize: 10.5, color: "var(--ink-2)" }}>
+                    {candidate.target_asset || "unknown asset"} · {candidate.user || "unknown user"} · confidence{" "}
+                    <span className="mono">{(candidate.confidence ?? 0).toFixed(2)}</span> · criticality{" "}
+                    <span className="mono">{(candidate.asset_criticality ?? 0).toFixed(2)}</span>
+                  </div>
+                  <div className="mono" style={{ fontSize: 9.5, color: "var(--muted)" }}>
+                    techniques: {(candidate.techniques || []).join(", ") || "—"}
+                  </div>
+                </div>
+                <div className="toolbar">
+                  <button
+                    className="btn btn-primary btn-sm"
+                    disabled={candidateBusy === candidate.candidate_id}
+                    onClick={() => approveCandidate(candidate.candidate_id)}
+                  >
+                    Approve
+                  </button>
+                  <button
+                    className="btn btn-danger btn-sm"
+                    disabled={candidateBusy === candidate.candidate_id}
+                    onClick={() => rejectCandidate(candidate.candidate_id)}
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
-          {candidates.map((candidate) => (
-            <div key={candidate.candidate_id} style={{ border: "1px solid var(--border-subtle)", borderRadius: 4, padding: "8px 10px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-              <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                <span style={{ fontSize: 11, fontFamily: "monospace", color: "var(--accent-blue)" }}>
-                  {candidate.candidate_id} · {candidate.alert_id}
-                </span>
-                <span style={{ fontSize: 10, color: "var(--text-secondary)" }}>
-                  {candidate.target_asset || "unknown asset"} · {candidate.user || "unknown user"} · confidence {candidate.confidence.toFixed(2)} · criticality {candidate.asset_criticality.toFixed(2)}
-                </span>
-                <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                  {candidate.techniques.join(", ")}
-                </span>
-              </div>
-              <div style={{ display: "flex", gap: 6 }}>
-                <button
-                  className="btn-primary"
-                  style={{ fontSize: 10 }}
-                  disabled={candidateBusy === candidate.candidate_id}
-                  onClick={() => approveCandidate(candidate.candidate_id)}
-                >
-                  Approve
-                </button>
-                <button
-                  className="btn-secondary"
-                  style={{ fontSize: 10 }}
-                  disabled={candidateBusy === candidate.candidate_id}
-                  onClick={() => rejectCandidate(candidate.candidate_id)}
-                >
-                  Reject
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+        )}
+      </Panel>
 
-      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 380px", gap: 16 }}>
-        <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, overflow: "hidden" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-            <thead>
-              <tr style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-elevated)" }}>
-                {["Incident", "Entity", "Severity", "Alerts", "Status"].map((heading) => (
-                  <th
-                    key={heading}
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 360px", gap: 12, alignItems: "start" }}>
+        <Panel title="Correlated incidents" meta={`${incidents.length} total`} flush>
+          {loading ? (
+            <div className="empty">Loading incidents…</div>
+          ) : incidents.length === 0 ? (
+            <Empty title="No incidents correlated yet">
+              Ingest alerts that share an entity to populate this queue.
+            </Empty>
+          ) : (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Incident</th>
+                  <th>Entity</th>
+                  <th>Severity</th>
+                  <th>Alerts</th>
+                  <th>Status</th>
+                  <th>Last seen</th>
+                </tr>
+              </thead>
+              <tbody>
+                {incidents.map((incident) => (
+                  <tr
+                    key={incident.incident_id}
+                    onClick={() => openIncident(incident.incident_id)}
+                    className="data-row"
                     style={{
-                      padding: "8px 14px",
-                      textAlign: "left",
-                      fontSize: 10,
-                      fontWeight: 600,
-                      color: "var(--text-muted)",
-                      textTransform: "uppercase",
-                      letterSpacing: "0.06em",
+                      cursor: "pointer",
+                      background: selected?.incident_id === incident.incident_id ? "var(--signal-soft)" : undefined,
                     }}
                   >
-                    {heading}
-                  </th>
+                    <td className="mono" style={{ fontSize: 10.5, color: "var(--signal)" }}>{incident.incident_id}</td>
+                    <td style={{ fontSize: 11 }}>{incident.entity_key}</td>
+                    <td><Badge tone={toneForSeverity(incident.severity)}>{incident.severity}</Badge></td>
+                    <td className="mono" style={{ fontSize: 11 }}>{incident.alert_count}</td>
+                    <td><span className="badge">{incident.status}</span></td>
+                    <td className="mono" style={{ fontSize: 10, color: "var(--muted)" }}>{formatTime(incident.last_seen)}</td>
+                  </tr>
                 ))}
-              </tr>
-            </thead>
-            <tbody>
-              {loading && (
-                <tr>
-                  <td colSpan={5} style={{ padding: 20, textAlign: "center", color: "var(--text-muted)" }}>
-                    Loading incidents…
-                  </td>
-                </tr>
-              )}
-              {!loading && incidents.length === 0 && (
-                <tr>
-                  <td colSpan={5} style={{ padding: 20, textAlign: "center", color: "var(--text-muted)" }}>
-                    No incidents correlated yet.
-                  </td>
-                </tr>
-              )}
-              {incidents.map((incident) => (
-                <tr
-                  key={incident.incident_id}
-                  onClick={() => openIncident(incident.incident_id)}
-                  style={{
-                    borderBottom: "1px solid var(--bg-surface)",
-                    cursor: "pointer",
-                    background: selected?.incident_id === incident.incident_id ? "var(--bg-elevated)" : "transparent",
-                  }}
-                >
-                  <td style={{ padding: "9px 14px", fontFamily: "monospace", color: "var(--accent-blue)" }}>
-                    {incident.incident_id}
-                  </td>
-                  <td style={{ padding: "9px 14px", color: "var(--text-secondary)" }}>{incident.entity_key}</td>
-                  <td style={{ padding: "9px 14px", color: SEVERITY_COLOR[incident.severity] || "var(--text-muted)", fontWeight: 600 }}>
-                    {incident.severity}
-                  </td>
-                  <td style={{ padding: "9px 14px", fontFamily: "monospace", color: "var(--text-secondary)" }}>{incident.alert_count}</td>
-                  <td style={{ padding: "9px 14px", color: "var(--text-muted)" }}>{incident.status}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "14px 16px", display: "flex", flexDirection: "column", gap: 12 }}>
-          {!selected && (
-            <div style={{ fontSize: 11, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 6 }}>
-              <Layers style={{ width: 13, height: 13 }} /> Select an incident to inspect its alerts and simulate a gated action.
-            </div>
+              </tbody>
+            </table>
           )}
-          {selected && (
-            <>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <strong style={{ fontSize: 12, color: "var(--text-primary)" }}>{selected.title}</strong>
-                <button className="btn-secondary" onClick={() => openIncident(selected.incident_id)} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                  <RefreshCw style={{ width: 11, height: 11 }} />
-                </button>
+        </Panel>
+
+        <Panel
+          title={selected ? "Incident detail" : "Select an incident"}
+          actions={
+            selected ? (
+              <button className="btn btn-sm" onClick={() => openIncident(selected.incident_id)}>
+                <RefreshCw style={{ width: 10, height: 10 }} />
+              </button>
+            ) : undefined
+          }
+        >
+          {!selected ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--muted)" }}>
+              <Layers style={{ width: 12, height: 12 }} />
+              Choose a row to inspect alerts and simulate a gated action.
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 600 }}>{selected.title}</div>
+                <div className="mono" style={{ fontSize: 10, color: "var(--muted)", marginTop: 2 }}>{selected.incident_id} · {selected.entity_key}</div>
               </div>
-              <div style={{ fontSize: 10, color: "var(--text-muted)", fontFamily: "monospace" }}>{selected.incident_id}</div>
 
               <div>
-                <label style={{ fontSize: 10, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.06em" }}>Action</label>
-                <select
-                  value={action}
-                  onChange={(event) => setAction(event.target.value)}
-                  style={{
-                    width: "100%",
-                    marginTop: 4,
-                    padding: "6px 8px",
-                    fontSize: 11,
-                    background: "var(--bg-elevated)",
-                    border: "1px solid var(--border-subtle)",
-                    borderRadius: 4,
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  {["MONITOR", "ESCALATE", "BLOCK_IP", "ISOLATE_HOST", "DISABLE_USER"].map((option) => (
-                    <option key={option} value={option}>
-                      {option}
-                    </option>
+                <label className="eyebrow" style={{ display: "block", marginBottom: 4 }}>Action</label>
+                <select className="field" value={action} onChange={(event) => setAction(event.target.value)}>
+                  {ACTIONS.map((option) => (
+                    <option key={option} value={option}>{option}</option>
                   ))}
                 </select>
               </div>
 
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 {selected.alert_ids.map((alertId) => {
                   const result = results[alertId];
                   return (
-                    <div key={alertId} style={{ border: "1px solid var(--border-subtle)", borderRadius: 4, padding: "8px 10px", display: "flex", flexDirection: "column", gap: 6 }}>
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                        <span style={{ fontSize: 11, fontFamily: "monospace", color: "var(--accent-blue)" }}>{alertId}</span>
-                        <div style={{ display: "flex", gap: 6 }}>
-                          <button className="btn-primary" onClick={() => simulate(alertId)} style={{ fontSize: 10 }}>
-                            Simulate
-                          </button>
+                    <div key={alertId} style={{ border: "1px solid var(--rule)", borderRadius: 2, padding: "7px 8px" }}>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        <span className="mono" style={{ fontSize: 10.5, color: "var(--signal)" }}>{alertId}</span>
+                        <div className="toolbar">
+                          <button className="btn btn-sm" onClick={() => simulate(alertId)}>Simulate</button>
                           {adapterInfo?.real_actions_enabled && (
-                            <button className="btn-secondary" onClick={() => execute(alertId)} style={{ fontSize: 10 }}>
-                              Execute
-                            </button>
+                            <button className="btn btn-danger btn-sm" onClick={() => execute(alertId)}>Execute</button>
                           )}
                         </div>
                       </div>
                       {result && (
-                        <div style={{ fontSize: 10, color: result.authorized ? "#34d399" : "#f87171", display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
-                          {result.authorized ? <ShieldCheck style={{ width: 11, height: 11 }} /> : <ShieldAlert style={{ width: 11, height: 11 }} />}
-                          {result.status} · {result.blast_radius} blast radius · {result.reversible ? "reversible" : "irreversible"}
-                          {result.target ? ` · target ${result.target}` : ""}
-                          {result.adapter ? ` · ${result.adapter}` : ""}
-                          {result.adapter_reference ? ` · ${result.adapter_reference}` : ""}
-                          {result.error ? ` · ${result.error}` : ""}
-                          {result.reason ? ` · ${result.reason}` : ""}
+                        <div
+                          style={{
+                            marginTop: 5,
+                            fontSize: 10,
+                            lineHeight: 1.5,
+                            color: result.authorized ? "var(--ok)" : "var(--danger)",
+                            display: "flex",
+                            alignItems: "flex-start",
+                            gap: 4,
+                          }}
+                        >
+                          {result.authorized ? <ShieldCheck style={{ width: 11, height: 11, marginTop: 1 }} /> : <ShieldAlert style={{ width: 11, height: 11, marginTop: 1 }} />}
+                          <span>
+                            {result.status} · {result.blast_radius} blast radius · {result.reversible ? "reversible" : "irreversible"}
+                            {result.target ? ` · target ${result.target}` : ""}
+                            {result.adapter ? ` · ${result.adapter}` : ""}
+                            {result.adapter_reference ? ` · ${result.adapter_reference}` : ""}
+                            {result.error ? ` · ${result.error}` : ""}
+                            {result.reason ? ` · ${result.reason}` : ""}
+                          </span>
                         </div>
                       )}
                     </div>
                   );
                 })}
               </div>
-            </>
+
+              <div style={{ fontSize: 10, color: "var(--muted)", lineHeight: 1.5, borderTop: "1px solid var(--rule)", paddingTop: 8 }}>
+                Simulation never changes infrastructure. Real execution additionally requires an admin actor and the real-actions environment flag.
+              </div>
+            </div>
           )}
-        </div>
+        </Panel>
       </div>
     </div>
   );

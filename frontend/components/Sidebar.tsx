@@ -13,30 +13,43 @@ import {
   FlaskConical,
   FileText,
   Settings,
-  AlertOctagon,
-  UserCheck
+  UserCheck,
+  Gauge,
+  BookOpen,
 } from "lucide-react";
 
 const NAV_GROUPS = [
   {
-    label: "Investigation",
+    label: "Operate",
     items: [
-      { name: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
-      { name: "Alert Ingestion", href: "/alerts", icon: ShieldAlert },
+      { name: "Triage", href: "/", icon: Gauge },
+      { name: "Alerts", href: "/alerts", icon: ShieldAlert },
       { name: "Incidents", href: "/incidents", icon: Layers },
-      { name: "Evidence Explorer", href: "/evidence", icon: Layers },
-      { name: "Agent Reasoning", href: "/reasoning", icon: BrainCircuit },
-      { name: "Decision Center", href: "/decisions", icon: SlidersHorizontal },
       { name: "Tier-2 Queue", href: "/tier2", icon: UserCheck },
-      { name: "Audit Trail", href: "/audit", icon: History },
     ],
   },
   {
-    label: "Research",
+    label: "Investigate",
     items: [
-      { name: "Evaluation Harness", href: "/evaluation", icon: CheckCircle2 },
+      { name: "Evidence", href: "/evidence", icon: FileText },
+      { name: "Agent Reasoning", href: "/reasoning", icon: BrainCircuit },
+      { name: "Decisions", href: "/decisions", icon: SlidersHorizontal },
+    ],
+  },
+  {
+    label: "Evaluate",
+    items: [
+      { name: "Metrics", href: "/dashboard", icon: LayoutDashboard },
+      { name: "Evaluation", href: "/evaluation", icon: CheckCircle2 },
       { name: "Scenarios", href: "/scenarios", icon: FlaskConical },
       { name: "Reports", href: "/reports", icon: FileText },
+    ],
+  },
+  {
+    label: "System",
+    items: [
+      { name: "Audit Trail", href: "/audit", icon: History },
+      { name: "Method & Limits", href: "/method", icon: BookOpen },
       { name: "Settings", href: "/settings", icon: Settings },
     ],
   },
@@ -46,105 +59,74 @@ export default function Sidebar() {
   const pathname = usePathname();
 
   return (
-    <aside
-      style={{
-        width: 220,
-        background: "var(--bg-elevated)",
-        borderRight: "1px solid var(--border-subtle)",
-        display: "flex",
-        flexDirection: "column",
-        height: "100vh",
-        position: "sticky",
-        top: 0,
-        zIndex: 30,
-        flexShrink: 0,
-      }}
-    >
-      {/* Brand */}
+    <aside className="sidebar">
       <div
         style={{
-          padding: "16px 16px 14px",
-          borderBottom: "1px solid var(--border-subtle)",
+          padding: "13px 12px",
+          borderBottom: "1px solid var(--rule)",
           display: "flex",
           alignItems: "center",
-          gap: 10,
+          gap: 9,
         }}
       >
         <div
           style={{
-            width: 32,
-            height: 32,
-            borderRadius: 6,
-            background: "var(--accent-blue-dim)",
-            border: "1px solid var(--accent-blue)",
+            width: 28,
+            height: 28,
+            borderRadius: 2,
+            background: "var(--ink)",
+            color: "var(--surface)",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
             flexShrink: 0,
+            fontFamily: "var(--font-mono)",
+            fontSize: 13,
+            fontWeight: 600,
           }}
         >
-          <AlertOctagon style={{ width: 16, height: 16, color: "var(--accent-blue)" }} />
+          C
         </div>
-        <div>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <span
-              style={{
-                fontWeight: 700,
-                fontSize: 15,
-                color: "var(--text-primary)",
-                letterSpacing: "0.04em",
-              }}
-            >
-              CAIRA
-            </span>
-            <span
-              style={{
-                fontSize: 10,
-                fontFamily: "monospace",
-                padding: "1px 6px",
-                borderRadius: 3,
-                background: "var(--border-subtle)",
-                color: "var(--text-muted)",
-                border: "1px solid var(--border-default)",
-              }}
-            >
-              v1.0
-            </span>
+        <div className="brand-text" style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, letterSpacing: "0.07em", lineHeight: 1.1 }}>
+            CAIRA
           </div>
-          <p
+          <div
             style={{
-              fontSize: 10,
-              color: "var(--text-muted)",
-              fontFamily: "monospace",
-              marginTop: 1,
-              letterSpacing: "0.02em",
+              fontSize: 9.5,
+              color: "var(--muted)",
+              fontFamily: "var(--font-mono)",
+              marginTop: 2,
+              whiteSpace: "nowrap",
             }}
           >
-            Incident Response Agent
-          </p>
+            Incident workbench
+          </div>
         </div>
       </div>
 
-      {/* Navigation */}
-      <nav style={{ flex: 1, overflowY: "auto", padding: "10px 8px" }}>
+      <nav style={{ flex: 1, overflowY: "auto", padding: "8px 6px" }}>
         {NAV_GROUPS.map((group) => (
-          <div key={group.label} style={{ marginBottom: 20 }}>
+          <div key={group.label} style={{ marginBottom: 14 }}>
             <div
+              className="nav-group-label"
               style={{
-                fontSize: 10,
-                fontFamily: "monospace",
-                color: "var(--text-muted)",
+                fontSize: 9,
+                fontFamily: "var(--font-mono)",
+                color: "var(--muted)",
                 textTransform: "uppercase",
-                letterSpacing: "0.1em",
+                letterSpacing: "0.11em",
                 fontWeight: 600,
-                padding: "4px 8px 6px",
+                padding: "4px 8px 5px",
               }}
             >
               {group.label}
             </div>
             {group.items.map((item) => {
               const isActive =
-                pathname === item.href || pathname.startsWith(item.href + "/");
+                item.href === "/"
+                  ? pathname === "/"
+                  : pathname === item.href || pathname.startsWith(item.href + "/");
               const Icon = item.icon;
               return (
                 <Link
@@ -154,27 +136,27 @@ export default function Sidebar() {
                   style={{
                     display: "flex",
                     alignItems: "center",
-                    gap: 9,
-                    padding: "7px 10px",
-                    borderRadius: 4,
-                    fontSize: 12.5,
+                    gap: 8,
+                    padding: "5px 8px",
+                    borderRadius: 2,
+                    fontSize: 12,
                     fontWeight: isActive ? 600 : 400,
-                    color: isActive ? "var(--accent-blue)" : "var(--text-muted)",
-                    background: isActive ? "rgba(59,130,246,0.08)" : "transparent",
-                    borderLeft: isActive ? "2px solid var(--accent-blue)" : "2px solid transparent",
+                    color: isActive ? "var(--ink)" : "var(--muted)",
+                    background: isActive ? "var(--surface)" : "transparent",
+                    borderLeft: isActive ? "2px solid var(--signal)" : "2px solid transparent",
                     textDecoration: "none",
                     marginBottom: 1,
                   }}
                 >
                   <Icon
                     style={{
-                      width: 14,
-                      height: 14,
-                      color: isActive ? "var(--accent-blue)" : "var(--text-muted)",
+                      width: 13,
+                      height: 13,
+                      color: isActive ? "var(--signal)" : "var(--muted)",
                       flexShrink: 0,
                     }}
                   />
-                  {item.name}
+                  <span className="nav-label">{item.name}</span>
                 </Link>
               );
             })}
@@ -182,41 +164,29 @@ export default function Sidebar() {
         ))}
       </nav>
 
-      {/* Footer */}
       <div
         style={{
-          padding: "10px 12px",
-          borderTop: "1px solid var(--border-subtle)",
-          background: "var(--bg-base)",
+          padding: "8px 10px",
+          borderTop: "1px solid var(--rule)",
+          background: "var(--surface)",
         }}
       >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 6,
-            padding: "6px 8px",
-            borderRadius: 4,
-            background: "rgba(251,191,36,0.06)",
-            border: "1px solid rgba(251,191,36,0.15)",
-          }}
-        >
-          <div
-            className="status-live"
-            style={{
-              width: 6,
-              height: 6,
-              borderRadius: "50%",
-              background: "#fbbf24",
-              flexShrink: 0,
-            }}
-          />
-          <div>
-            <div style={{ fontSize: 10, fontWeight: 600, color: "#d97706", letterSpacing: "0.04em" }}>
-              SIMULATION MODE
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <span className="status-dot warn" />
+          <div className="sidebar-foot-text">
+            <div
+              style={{
+                fontSize: 9.5,
+                fontWeight: 600,
+                color: "var(--warn)",
+                letterSpacing: "0.05em",
+                fontFamily: "var(--font-mono)",
+              }}
+            >
+              SIMULATION DEFAULT
             </div>
-            <div style={{ fontSize: 9, color: "#78350f", marginTop: 1 }}>
-              No real actions executed
+            <div style={{ fontSize: 9, color: "var(--muted)", marginTop: 1 }}>
+              Real actions require admin + env flag
             </div>
           </div>
         </div>

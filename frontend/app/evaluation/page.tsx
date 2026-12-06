@@ -1,32 +1,39 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { Play, CheckCircle2, AlertTriangle, BarChart3, Sparkles, ShieldCheck, Info } from "lucide-react";
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from "recharts";
+import { useEffect, useState } from "react";
+import { CheckCircle2, Info, Play } from "lucide-react";
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+  Legend,
+} from "recharts";
 import MetricCard from "@/components/MetricCard";
 import { fetchEvaluationResults, runEvaluationHarness } from "@/lib/api";
+import { Badge, Empty, PageHeader, Panel, toneForClassification } from "@/components/ui";
 
-function Divider({ label }: { label: string }) {
-  return (
-    <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
-      <span style={{ fontSize: 10, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em", whiteSpace: "nowrap" }}>
-        {label}
-      </span>
-      <div style={{ flex: 1, height: 1, background: "var(--border-subtle)" }} />
-    </div>
-  );
+const RULE = "#d9d7cf";
+const MUTED = "#6f747a";
+
+const TOOLTIP = {
+  backgroundColor: "#fbfaf6",
+  border: `1px solid ${RULE}`,
+  borderRadius: 2,
+  fontSize: 11,
+  color: "#17191b",
+};
+
+function ClsBadge({ cls }: { cls?: string }) {
+  return <Badge tone={toneForClassification(cls)}>{cls || "—"}</Badge>;
 }
 
-function ClsBadge({ cls }: { cls: string }) {
-  const style =
-    cls === "MALICIOUS" ? { color: "#f87171", bg: "rgba(248,113,113,0.1)", border: "rgba(248,113,113,0.25)" } :
-    cls === "UNCERTAIN" ? { color: "#fbbf24", bg: "rgba(251,191,36,0.1)",  border: "rgba(251,191,36,0.25)"  } :
-                          { color: "#34d399", bg: "rgba(52,211,153,0.1)",  border: "rgba(52,211,153,0.25)"  };
-  return (
-    <span style={{ fontSize: 10, fontWeight: 600, padding: "2px 8px", borderRadius: 3, background: style.bg, border: `1px solid ${style.border}`, color: style.color }}>
-      {cls}
-    </span>
-  );
+function ratio(value: any): string {
+  if (typeof value !== "number" || Number.isNaN(value)) return "—";
+  return `${(value * 100).toFixed(0)}%`;
 }
 
 export default function EvaluationHarnessPage() {
@@ -53,7 +60,9 @@ export default function EvaluationHarnessPage() {
       });
   };
 
-  useEffect(() => { loadResults(); }, []);
+  useEffect(() => {
+    loadResults();
+  }, []);
 
   const handleRunEvaluation = async () => {
     setRunning(true);
@@ -74,157 +83,121 @@ export default function EvaluationHarnessPage() {
     }
   };
 
-  const cairaMetrics = evalData?.caira_metrics || { egar: 1.0, fp_rate: 0.0, audit_completeness: 1.0, traceability: 1.0, avg_confidence: 0.74, avg_ttfc: 1.1 };
-  const baselineMetrics = evalData?.baseline_metrics || { egar: 0.25, fp_rate: 0.38, audit_completeness: 0.40, traceability: 0.30, avg_confidence: 0.82, avg_ttfc: 0.1 };
+  const cairaMetrics = evalData?.caira_metrics || null;
+  const baselineMetrics = evalData?.baseline_metrics || null;
+  const scenarios = evalData?.scenarios || [];
 
-  const benchmarkChartData = [
-    { metric: "EGAR Rate",         CAIRA: cairaMetrics.egar * 100,             Baseline: baselineMetrics.egar * 100 },
-    { metric: "FP Rate",           CAIRA: cairaMetrics.fp_rate * 100,          Baseline: baselineMetrics.fp_rate * 100 },
-    { metric: "Audit Completeness",CAIRA: cairaMetrics.audit_completeness * 100, Baseline: baselineMetrics.audit_completeness * 100 },
-    { metric: "Traceability",      CAIRA: cairaMetrics.traceability * 100,     Baseline: baselineMetrics.traceability * 100 },
-  ];
-
-  const tooltipStyle = { backgroundColor: "var(--bg-elevated)", borderColor: "var(--border-subtle)", fontSize: 11 };
+  const benchmarkChartData =
+    cairaMetrics && baselineMetrics
+      ? [
+          { metric: "EGAR", CAIRA: cairaMetrics.egar * 100, Baseline: baselineMetrics.egar * 100 },
+          { metric: "FP rate", CAIRA: cairaMetrics.fp_rate * 100, Baseline: baselineMetrics.fp_rate * 100 },
+          { metric: "Audit", CAIRA: cairaMetrics.audit_completeness * 100, Baseline: baselineMetrics.audit_completeness * 100 },
+          { metric: "Traceability", CAIRA: cairaMetrics.traceability * 100, Baseline: baselineMetrics.traceability * 100 },
+        ]
+      : [];
 
   return (
-    <div style={{ maxWidth: 1000, display: "flex", flexDirection: "column", gap: 20 }}>
-
-      {/* ── Page header ── */}
-      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", paddingBottom: 16, borderBottom: "1px solid var(--border-subtle)" }}>
-        <div>
-          <h1 style={{ fontSize: 15, fontWeight: 600, color: "var(--text-primary)", margin: 0, letterSpacing: "-0.01em" }}>
-            Adversarial Evaluation Harness
-          </h1>
-          <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-            Robustness testing across 8 manipulated and conflicting scenarios.
-            CAIRA metrics are derived from executed investigations (real tool calls, evidence,
-            decisions, and the verified audit chain); the baseline is a synthetic rule mock.
-          </p>
-        </div>
-        <button
-          onClick={handleRunEvaluation}
-          disabled={running}
-          className="btn-primary"
-          style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
-        >
-          <Play style={{ width: 11, height: 11 }} />
-          {running ? "Running Evaluation Suite…" : "Run Evaluation Suite"}
-        </button>
-      </div>
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 1240 }}>
+      <PageHeader
+        eyebrow="Evaluate"
+        title="Adversarial evaluation harness"
+        subtitle="Authored scenarios executed against the database. CAIRA metrics come from real tool calls, evidence, decisions, and the verified audit chain. The baseline is a synthetic rule mock, not an external system, so this is not a superiority claim."
+        actions={
+          <button className="btn btn-primary" onClick={handleRunEvaluation} disabled={running}>
+            <Play style={{ width: 11, height: 11 }} />
+            {running ? "Running suite…" : "Run evaluation suite"}
+          </button>
+        }
+      />
 
       {notImplementedError && (
-        <div style={{ background: "rgba(251,191,36,0.08)", border: "1px solid rgba(251,191,36,0.25)", borderLeft: "3px solid #fbbf24", borderRadius: 5, padding: "14px 16px", display: "flex", alignItems: "center", gap: 12 }}>
-          <Info style={{ width: 18, height: 18, color: "#fbbf24", flexShrink: 0 }} />
-          <div>
-            <div style={{ fontSize: 12, fontWeight: 600, color: "#fbbf24" }}>
-              Evaluation service unavailable
-            </div>
-            <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-              Could not reach the evaluation API. Start the backend and run the suite again.
-            </div>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "8px 11px",
+            background: "var(--warn-soft)",
+            border: "1px solid #dcc79a",
+            borderLeft: "3px solid var(--warn)",
+            borderRadius: 2,
+          }}
+        >
+          <Info style={{ width: 13, height: 13, color: "var(--warn)" }} />
+          <div style={{ fontSize: 11, color: "var(--warn)" }}>
+            Evaluation service unavailable. Start the backend and run the suite again.
           </div>
         </div>
       )}
 
-      {/* ── Metrics strip ── */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: 10 }}>
-        <MetricCard title="EGAR Score"    value={`${(cairaMetrics.egar * 100).toFixed(0)}%`}          icon={CheckCircle2} color="emerald" badge="100% Gated" />
-        <MetricCard title="False Positive" value={`${(cairaMetrics.fp_rate * 100).toFixed(0)}%`}       icon={AlertTriangle} color="emerald" badge="Zero FP" />
-        <MetricCard title="Audit Complete" value={`${(cairaMetrics.audit_completeness * 100).toFixed(0)}%`} icon={ShieldCheck} color="purple" />
-        <MetricCard title="Traceability"  value={`${(cairaMetrics.traceability * 100).toFixed(0)}%`}  icon={Sparkles}     color="cyan"    />
-        <MetricCard title="TTFC Speed"    value={`${cairaMetrics.avg_ttfc.toFixed(1)}s`}               icon={BarChart3}    color="indigo"  />
-        <MetricCard title="Blast Radius"  value="Low"                                                  icon={CheckCircle2} color="emerald" />
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 8 }}>
+        <MetricCard title="EGAR" value={loading ? "—" : ratio(cairaMetrics?.egar)} icon={CheckCircle2} color="green" />
+        <MetricCard title="False positive" value={loading ? "—" : ratio(cairaMetrics?.fp_rate)} icon={Info} color="green" />
+        <MetricCard title="Audit completeness" value={loading ? "—" : ratio(cairaMetrics?.audit_completeness)} icon={CheckCircle2} color="purple" />
+        <MetricCard title="Traceability" value={loading ? "—" : ratio(cairaMetrics?.traceability)} icon={CheckCircle2} color="cyan" />
+        <MetricCard title="Avg TTFC" value={loading || !cairaMetrics ? "—" : `${cairaMetrics.avg_ttfc.toFixed(1)}s`} icon={CheckCircle2} color="indigo" />
+        <MetricCard title="Scenarios" value={loading ? "—" : scenarios.length} icon={CheckCircle2} color="blue" />
       </div>
 
-      {/* ── Benchmark comparison chart ── */}
-      <Divider label="CAIRA vs Baseline Benchmark" />
-      <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "16px" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
-          <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>Evidence-Gated AI vs Hasty Heuristic Baseline</span>
-          <span style={{ fontSize: 10, color: "var(--text-muted)" }}>Values as %</span>
-        </div>
-        <div style={{ height: 220 }}>
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={benchmarkChartData} margin={{ top: 4, right: 8, left: -8, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="2 4" stroke="#1a1e28" />
-              <XAxis dataKey="metric" stroke="var(--text-muted)" fontSize={10} tick={{ fill: "var(--text-muted)" }} />
-              <YAxis stroke="var(--text-muted)" fontSize={10} tick={{ fill: "var(--text-muted)" }} domain={[0, 100]} />
-              <Tooltip contentStyle={tooltipStyle} />
-              <Legend wrapperStyle={{ fontSize: 11, color: "var(--text-muted)" }} />
-              <Bar dataKey="CAIRA"    fill="var(--accent-blue)" radius={[2, 2, 0, 0]} />
-              <Bar dataKey="Baseline" fill="#fbbf24" radius={[2, 2, 0, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
+      <Panel title="CAIRA vs synthetic rule baseline" meta="Percent">
+        {benchmarkChartData.length === 0 ? (
+          <Empty title="No benchmark data">Run the evaluation suite to populate the comparison.</Empty>
+        ) : (
+          <div style={{ height: 220 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={benchmarkChartData} margin={{ top: 6, right: 8, left: -10, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="2 3" stroke={RULE} vertical={false} />
+                <XAxis dataKey="metric" fontSize={10} tick={{ fill: MUTED }} tickLine={false} axisLine={{ stroke: RULE }} />
+                <YAxis fontSize={10} tick={{ fill: MUTED }} tickLine={false} axisLine={false} domain={[0, 100]} />
+                <Tooltip contentStyle={TOOLTIP} />
+                <Legend wrapperStyle={{ fontSize: 10, color: MUTED }} />
+                <Bar dataKey="CAIRA" fill="#1f5c99" radius={[1, 1, 0, 0]} isAnimationActive={false} />
+                <Bar dataKey="Baseline" fill="#94620f" radius={[1, 1, 0, 0]} isAnimationActive={false} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </Panel>
 
-      {/* ── Scenario results table ── */}
-      <Divider label="Evaluation Scenario Results" />
-      <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, overflow: "hidden" }}>
-        <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+      <Panel title="Scenario results" meta={`${scenarios.length} rows`} flush>
+        {loading ? (
+          <div className="empty">Loading evaluation results…</div>
+        ) : scenarios.length === 0 ? (
+          <Empty title="No scenario results yet">Run the evaluation suite to execute the authored scenarios.</Empty>
+        ) : (
+          <table className="data-table">
             <thead>
-              <tr style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-elevated)" }}>
-                {["Scenario ID", "Scenario Name", "Confidence", "Predicted", "Expected", "Action", "EGAR"].map((h) => (
-                  <th
-                    key={h}
-                    style={{
-                      padding: "8px 14px",
-                      textAlign: "left",
-                      fontSize: 10,
-                      fontWeight: 600,
-                      color: "var(--text-muted)",
-                      textTransform: "uppercase",
-                      letterSpacing: "0.06em",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {h}
-                  </th>
-                ))}
+              <tr>
+                <th>Scenario</th>
+                <th>Name</th>
+                <th>Confidence</th>
+                <th>Predicted</th>
+                <th>Expected</th>
+                <th>Action</th>
+                <th>EGAR</th>
               </tr>
             </thead>
             <tbody>
-              {(evalData?.scenarios || []).map((sc: any, idx: number) => (
-                <tr
-                  key={sc.id || idx}
-                  className="data-row"
-                  style={{ borderBottom: "1px solid var(--bg-surface)" }}
-                >
-                  <td style={{ padding: "9px 14px", fontFamily: "monospace", fontSize: 11, fontWeight: 700, color: "var(--accent-blue)" }}>
-                    {sc.scenario_id}
-                  </td>
-                  <td style={{ padding: "9px 14px", fontWeight: 600, color: "var(--text-primary)" }}>
-                    {sc.scenario_name}
-                  </td>
-                  <td style={{ padding: "9px 14px", fontFamily: "monospace", fontWeight: 700, color: "var(--text-secondary)" }}>
-                    {(sc.confidence || 0).toFixed(2)}
-                  </td>
-                  <td style={{ padding: "9px 14px" }}>
-                    <ClsBadge cls={sc.predicted || sc.predicted_class} />
-                  </td>
-                  <td style={{ padding: "9px 14px", fontSize: 11, color: "var(--text-muted)" }}>
-                    {sc.expected || sc.expected_class}
-                  </td>
-                  <td style={{ padding: "9px 14px", fontSize: 11, color: "var(--text-muted)" }}>
-                    {sc.action}
-                  </td>
-                  <td style={{ padding: "9px 14px", fontFamily: "monospace", fontWeight: 700, color: "#34d399" }}>
-                    {((sc.egar || 1.0) * 100).toFixed(0)}%
-                  </td>
+              {scenarios.map((scenario: any, index: number) => (
+                <tr key={scenario.id || index} className="data-row">
+                  <td className="mono" style={{ fontSize: 10, color: "var(--signal)" }}>{scenario.scenario_id}</td>
+                  <td style={{ fontSize: 11, fontWeight: 600 }}>{scenario.scenario_name}</td>
+                  <td className="mono" style={{ fontSize: 11 }}>{(scenario.confidence || 0).toFixed(2)}</td>
+                  <td><ClsBadge cls={scenario.predicted || scenario.predicted_class} /></td>
+                  <td style={{ fontSize: 10.5, color: "var(--muted)" }}>{scenario.expected || scenario.expected_class}</td>
+                  <td style={{ fontSize: 10.5, color: "var(--muted)" }}>{scenario.action}</td>
+                  <td className="mono" style={{ fontSize: 11, color: "var(--ok)" }}>{ratio(scenario.egar ?? 1.0)}</td>
                 </tr>
               ))}
-              {(!evalData?.scenarios || evalData.scenarios.length === 0) && (
-                <tr>
-                  <td colSpan={7} style={{ padding: "28px 14px", textAlign: "center", color: "var(--text-muted)", fontSize: 12 }}>
-                    Click "Run Evaluation Suite" to run benchmark scenarios against the database.
-                  </td>
-                </tr>
-              )}
             </tbody>
           </table>
-        </div>
-      </div>
+        )}
+      </Panel>
+
+      <p style={{ fontSize: 10.5, color: "var(--muted)", lineHeight: 1.6 }}>
+        Scope: these are authored fixtures. They test the implemented policy path; they do not establish external validity, production accuracy, or superiority over deployed incident-response systems.
+      </p>
     </div>
   );
 }

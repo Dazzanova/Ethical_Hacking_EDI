@@ -1,22 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ShieldCheck, AlertTriangle, RefreshCw } from "lucide-react";
+import { AlertTriangle, RefreshCw, ShieldCheck } from "lucide-react";
 import { fetchAllAuditTrails, verifyAuditChain } from "@/lib/api";
+import { Badge, Empty, PageHeader, Panel, Stat, formatTime } from "@/components/ui";
 
-// ─── Section divider ─────────────────────────────────────────────────────────
-function Divider({ label }: { label: string }) {
-  return (
-    <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "4px 0 10px" }}>
-      <span style={{ fontSize: 10, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em", whiteSpace: "nowrap" }}>
-        {label}
-      </span>
-      <div style={{ flex: 1, height: 1, background: "var(--border-subtle)" }} />
-    </div>
-  );
-}
-
-// ─── Main page ────────────────────────────────────────────────────────────────
 export default function AuditTrailPage() {
   const [auditRecords, setAuditRecords] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -25,8 +13,14 @@ export default function AuditTrailPage() {
 
   useEffect(() => {
     fetchAllAuditTrails()
-      .then((data) => { setAuditRecords(data); setLoading(false); })
-      .catch((err) => { console.error("Error fetching audit trails:", err); setLoading(false); });
+      .then((data) => {
+        setAuditRecords(data || []);
+        setLoading(false);
+      })
+      .catch((err) => {
+        console.error("Error fetching audit trails:", err);
+        setLoading(false);
+      });
   }, []);
 
   const handleVerifyIntegrity = async () => {
@@ -43,167 +37,102 @@ export default function AuditTrailPage() {
   };
 
   return (
-    <div style={{ maxWidth: 900, display: "flex", flexDirection: "column", gap: 20 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 1100 }}>
+      <PageHeader
+        eyebrow="System"
+        title="Audit trail"
+        subtitle="Every reasoning step, tool invocation, decision, and containment override appends to a SHA-256 hash chain. Integrity can be verified at any time."
+        actions={
+          <button className="btn btn-primary" onClick={handleVerifyIntegrity} disabled={verifying}>
+            {verifying ? <RefreshCw style={{ width: 11, height: 11, animation: "spin 0.6s linear infinite" }} /> : <ShieldCheck style={{ width: 11, height: 11 }} />}
+            {verifying ? "Verifying…" : "Verify integrity"}
+          </button>
+        }
+      />
 
-      {/* ── Page header ── */}
-      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", paddingBottom: 16, borderBottom: "1px solid var(--border-subtle)" }}>
-        <div>
-          <h1 style={{ fontSize: 15, fontWeight: 600, color: "var(--text-primary)", margin: 0, letterSpacing: "-0.01em" }}>
-            Tamper-Evident Audit Chain
-          </h1>
-          <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-            SHA-256 cryptographic event hashing · Integrity verification
-          </p>
-        </div>
-
-        <button
-          onClick={handleVerifyIntegrity}
-          disabled={verifying}
-          className="btn-primary"
-          style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-        >
-          {verifying
-            ? <RefreshCw style={{ width: 12, height: 12 }} />
-            : <ShieldCheck style={{ width: 12, height: 12 }} />
-          }
-          {verifying ? "Verifying…" : "Verify Audit Integrity"}
-        </button>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 8 }}>
+        <Stat label="Audit blocks" value={loading ? "—" : auditRecords.length} />
+        <Stat
+          label="Chain status"
+          value={verificationResult ? (verificationResult.verified ? "Verified" : "Tampered") : "Not checked"}
+          tone={verificationResult ? (verificationResult.verified ? "ok" : "danger") : "neutral"}
+          note={verificationResult ? `${verificationResult.total_records ?? 0} blocks checked` : "Run a verification"}
+        />
+        <Stat label="Latest event" value={loading || auditRecords.length === 0 ? "—" : auditRecords[auditRecords.length - 1]?.event_type || "—"} mono={false} />
       </div>
 
-      {/* ── Verification result banner ── */}
       {verificationResult && (
         <div
           style={{
             display: "flex",
             alignItems: "flex-start",
-            gap: 10,
-            padding: "12px 16px",
-            borderRadius: 5,
-            border: verificationResult.verified
-              ? "1px solid rgba(52,211,153,0.3)"
-              : "1px solid rgba(248,113,113,0.3)",
-            borderLeft: verificationResult.verified
-              ? "3px solid #34d399"
-              : "3px solid #f87171",
-            background: "var(--bg-surface)",
+            gap: 8,
+            padding: "9px 11px",
+            border: `1px solid ${verificationResult.verified ? "#b3cdbd" : "#d9b3ad"}`,
+            borderLeft: `3px solid ${verificationResult.verified ? "var(--ok)" : "var(--danger)"}`,
+            background: verificationResult.verified ? "var(--ok-soft)" : "var(--danger-soft)",
+            borderRadius: 2,
           }}
         >
-          {verificationResult.verified
-            ? <ShieldCheck style={{ width: 14, height: 14, color: "#34d399", flexShrink: 0, marginTop: 1 }} />
-            : <AlertTriangle style={{ width: 14, height: 14, color: "#f87171", flexShrink: 0, marginTop: 1 }} />
-          }
+          {verificationResult.verified ? (
+            <ShieldCheck style={{ width: 13, height: 13, color: "var(--ok)", flexShrink: 0, marginTop: 2 }} />
+          ) : (
+            <AlertTriangle style={{ width: 13, height: 13, color: "var(--danger)", flexShrink: 0, marginTop: 2 }} />
+          )}
           <div>
-            <div style={{ fontSize: 12, fontWeight: 600, color: verificationResult.verified ? "#34d399" : "#f87171", marginBottom: 3 }}>
+            <div style={{ fontSize: 11.5, fontWeight: 600, color: verificationResult.verified ? "var(--ok)" : "var(--danger)" }}>
               {verificationResult.status_message}
             </div>
-            <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
-              Verified {verificationResult.total_records} audit blocks. Cryptographic hash linkage intact.
+            <div style={{ fontSize: 10.5, color: "var(--muted)", marginTop: 1 }}>
+              Verified {verificationResult.total_records} audit blocks. Hash linkage {verificationResult.verified ? "intact" : "broken"}.
             </div>
           </div>
         </div>
       )}
 
-      {/* ── Loading state ── */}
-      {loading && (
-        <div style={{ padding: "32px 16px", textAlign: "center", color: "var(--text-muted)", fontSize: 12 }}>
-          Loading audit records…
-        </div>
-      )}
-
-      {/* ── Audit chain table ── */}
-      {!loading && auditRecords.length > 0 && (
-        <>
-          <Divider label={`Audit Chain — ${auditRecords.length} blocks`} />
-
-          <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5, overflow: "hidden" }}>
-            {auditRecords.map((record, idx) => (
+      <Panel title="Hash chain" meta={`${auditRecords.length} blocks`} flush>
+        {loading ? (
+          <div className="empty">Loading audit records…</div>
+        ) : auditRecords.length === 0 ? (
+          <Empty title="No audit records">
+            Ingest an alert and run an investigation to generate audit events.
+          </Empty>
+        ) : (
+          <div>
+            {auditRecords.map((record, index) => (
               <div
                 key={record.id}
                 style={{
-                  borderBottom: idx < auditRecords.length - 1 ? "1px solid var(--border-subtle)" : "none",
-                  padding: "14px 16px",
+                  padding: "10px 12px",
+                  borderBottom: index < auditRecords.length - 1 ? "1px solid var(--rule)" : "none",
                 }}
               >
-                {/* Block header */}
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    marginBottom: 10,
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <span style={{ fontFamily: "monospace", fontSize: 11, fontWeight: 700, color: "var(--accent-blue)" }}>
-                      Block #{idx + 1}
-                    </span>
-                    <span style={{ fontFamily: "monospace", fontSize: 10, color: "var(--text-muted)" }}>
-                      {record.audit_id}
-                    </span>
-                    <span
-                      style={{
-                        fontSize: 10,
-                        padding: "1px 7px",
-                        borderRadius: 2,
-                        background: "var(--border-subtle)",
-                        border: "1px solid var(--border-default)",
-                        color: "var(--text-secondary)",
-                      }}
-                    >
-                      {record.event_type}
-                    </span>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginBottom: 7 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+                    <span className="mono" style={{ fontSize: 10.5, fontWeight: 600, color: "var(--signal)" }}>Block #{index + 1}</span>
+                    <span className="mono" style={{ fontSize: 9.5, color: "var(--muted)" }}>{record.audit_id}</span>
+                    <span className="badge">{record.event_type}</span>
                   </div>
-                  <span style={{ fontFamily: "monospace", fontSize: 10, color: "var(--text-muted)" }}>
-                    {record.timestamp?.substring(0, 19)}
-                  </span>
+                  <span className="mono" style={{ fontSize: 9.5, color: "var(--muted)" }}>{formatTime(record.timestamp)}</span>
                 </div>
 
-                {/* Hash rows */}
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
-                  <div style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", borderRadius: 4, padding: "8px 12px" }}>
-                    <div style={{ fontSize: 9, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em", marginBottom: 4 }}>
-                      Previous SHA-256
-                    </div>
-                    <div style={{ fontFamily: "monospace", fontSize: 10, color: "var(--text-muted)", wordBreak: "break-all" }}>
-                      {record.previous_hash}
-                    </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 7, marginBottom: 7 }}>
+                  <div style={{ background: "var(--surface-2)", border: "1px solid var(--rule)", borderRadius: 2, padding: "6px 8px" }}>
+                    <div className="eyebrow" style={{ fontSize: 9, marginBottom: 3 }}>Previous SHA-256</div>
+                    <div className="mono" style={{ fontSize: 9.5, color: "var(--muted)", wordBreak: "break-all" }}>{record.previous_hash}</div>
                   </div>
-                  <div style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", borderRadius: 4, padding: "8px 12px" }}>
-                    <div style={{ fontSize: 9, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em", marginBottom: 4 }}>
-                      Current SHA-256
-                    </div>
-                    <div style={{ fontFamily: "monospace", fontSize: 10, color: "var(--text-secondary)", fontWeight: 600, wordBreak: "break-all" }}>
-                      {record.current_hash}
-                    </div>
+                  <div style={{ background: "var(--surface-2)", border: "1px solid var(--rule)", borderRadius: 2, padding: "6px 8px" }}>
+                    <div className="eyebrow" style={{ fontSize: 9, marginBottom: 3 }}>Current SHA-256</div>
+                    <div className="mono" style={{ fontSize: 9.5, color: "var(--ink-2)", fontWeight: 600, wordBreak: "break-all" }}>{record.current_hash}</div>
                   </div>
                 </div>
 
-                {/* Event content */}
-                <div style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.6 }}>
-                  {record.event_content}
-                </div>
+                <div style={{ fontSize: 11, color: "var(--ink-2)", lineHeight: 1.55, wordBreak: "break-word" }}>{record.event_content}</div>
               </div>
             ))}
           </div>
-        </>
-      )}
-
-      {/* ── Empty state ── */}
-      {!loading && auditRecords.length === 0 && (
-        <div
-          style={{
-            background: "var(--bg-surface)",
-            border: "1px solid var(--border-subtle)",
-            borderRadius: 5,
-            padding: "40px 20px",
-            textAlign: "center",
-            color: "var(--text-muted)",
-            fontSize: 12,
-          }}
-        >
-          No audit records found. Ingest an alert and run an investigation to generate audit events.
-        </div>
-      )}
+        )}
+      </Panel>
     </div>
   );
 }

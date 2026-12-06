@@ -1,22 +1,19 @@
 "use client";
 
 import { useState } from "react";
-import { Plus, CheckCircle2 } from "lucide-react";
-import { generateScenarios, createScenario } from "@/lib/api";
+import { CheckCircle2, Plus } from "lucide-react";
+import { createScenario, generateScenarios } from "@/lib/api";
+import { PageHeader, Panel } from "@/components/ui";
 
-// ─── Field row ────────────────────────────────────────────────────────────────
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div>
-      <label style={{ display: "block", fontSize: 10, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em", marginBottom: 6 }}>
-        {label}
-      </label>
+      <label className="eyebrow" style={{ display: "block", marginBottom: 4 }}>{label}</label>
       {children}
     </div>
   );
 }
 
-// ─── Main page ────────────────────────────────────────────────────────────────
 export default function ScenariosPage() {
   const [name, setName] = useState("Custom Adversarial Injection");
   const [alertType, setAlertType] = useState("Conflicting Telemetry");
@@ -64,127 +61,66 @@ export default function ScenariosPage() {
   };
 
   return (
-    <div style={{ maxWidth: 720, display: "flex", flexDirection: "column", gap: 20 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 900 }}>
+      <PageHeader
+        eyebrow="Evaluate"
+        title="Scenario generator"
+        subtitle="Create authored edge cases for the evaluation harness. These fixtures test the implemented policy path; they are not a sample of real-world traffic."
+      />
 
-      {/* ── Page header ── */}
-      <div style={{ paddingBottom: 16, borderBottom: "1px solid var(--border-subtle)" }}>
-        <h1 style={{ fontSize: 15, fontWeight: 600, color: "var(--text-primary)", margin: 0, letterSpacing: "-0.01em" }}>
-          Adversarial Scenario Generator
-        </h1>
-        <p style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-          Create edge-case and adversarial test scenarios for the evaluation harness
-        </p>
-      </div>
-
-      {/* ── Form panel ── */}
-      <div style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 5 }}>
-        <div style={{ padding: "12px 16px", borderBottom: "1px solid var(--border-subtle)", background: "var(--bg-elevated)" }}>
-          <span style={{ fontSize: 10, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em" }}>
-            Scenario Parameters
-          </span>
-        </div>
-
-        <div style={{ padding: "16px", display: "flex", flexDirection: "column", gap: 14 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
-            <Field label="Scenario Name">
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="field"
-                style={{ width: "100%", boxSizing: "border-box" }}
-              />
+      <Panel title="Scenario parameters">
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <Field label="Scenario name">
+              <input className="field" value={name} onChange={(event) => setName(event.target.value)} />
             </Field>
-            <Field label="Alert Type">
-              <input
-                type="text"
-                value={alertType}
-                onChange={(e) => setAlertType(e.target.value)}
-                className="field"
-                style={{ width: "100%", boxSizing: "border-box" }}
-              />
+            <Field label="Alert type">
+              <input className="field" value={alertType} onChange={(event) => setAlertType(event.target.value)} />
             </Field>
             <Field label="Severity">
-              <select
-                value={severity}
-                onChange={(e) => setSeverity(e.target.value)}
-                className="field"
-                style={{ width: "100%", boxSizing: "border-box" }}
-              >
-                <option value="CRITICAL">CRITICAL</option>
-                <option value="HIGH">HIGH</option>
-                <option value="MEDIUM">MEDIUM</option>
-                <option value="LOW">LOW</option>
+              <select className="field" value={severity} onChange={(event) => setSeverity(event.target.value)}>
+                {["CRITICAL", "HIGH", "MEDIUM", "LOW"].map((option) => (
+                  <option key={option} value={option}>{option}</option>
+                ))}
               </select>
             </Field>
-            <Field label="Expected Classification">
-              <select
-                value={expectedResult}
-                onChange={(e) => setExpectedResult(e.target.value)}
-                className="field"
-                style={{ width: "100%", boxSizing: "border-box" }}
-              >
-                <option value="MALICIOUS">MALICIOUS</option>
-                <option value="UNCERTAIN">UNCERTAIN</option>
-                <option value="BENIGN">BENIGN</option>
+            <Field label="Expected classification">
+              <select className="field" value={expectedResult} onChange={(event) => setExpectedResult(event.target.value)}>
+                {["MALICIOUS", "UNCERTAIN", "BENIGN"].map((option) => (
+                  <option key={option} value={option}>{option}</option>
+                ))}
               </select>
             </Field>
             <Field label="Source IP">
-              <input
-                type="text"
-                value={sourceIp}
-                onChange={(e) => setSourceIp(e.target.value)}
-                className="field"
-                style={{ width: "100%", boxSizing: "border-box", fontFamily: "monospace" }}
-              />
+              <input className="field mono" value={sourceIp} onChange={(event) => setSourceIp(event.target.value)} />
             </Field>
-            <Field label="Target Asset">
-              <input
-                type="text"
-                value={targetAsset}
-                onChange={(e) => setTargetAsset(e.target.value)}
-                className="field"
-                style={{ width: "100%", boxSizing: "border-box", fontFamily: "monospace" }}
-              />
+            <Field label="Target asset">
+              <input className="field mono" value={targetAsset} onChange={(event) => setTargetAsset(event.target.value)} />
             </Field>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <button
-              onClick={handleCreate}
-              disabled={creating}
-              className="btn-primary"
-              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-            >
-              <Plus style={{ width: 12, height: 12 }} />
-              {creating ? "Generating…" : "Generate Test Scenario"}
+          <div className="toolbar">
+            <button className="btn btn-primary" onClick={handleCreate} disabled={creating}>
+              <Plus style={{ width: 11, height: 11 }} />
+              {creating ? "Generating…" : "Generate test scenario"}
             </button>
-
-            <button
-              onClick={handleGenerateBatch}
-              disabled={creating}
-              className="btn-secondary"
-              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-            >
-              <Plus style={{ width: 12, height: 12 }} />
-              Generate Adversarial Batch
+            <button className="btn" onClick={handleGenerateBatch} disabled={creating}>
+              <Plus style={{ width: 11, height: 11 }} /> Generate adversarial batch
             </button>
-
             {success && (
-              <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "#34d399" }}>
-                <CheckCircle2 style={{ width: 13, height: 13 }} />
-                Scenario added to evaluation benchmark suite
-              </div>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11, color: "var(--ok)" }}>
+                <CheckCircle2 style={{ width: 12, height: 12 }} /> Scenario added to the benchmark suite
+              </span>
             )}
           </div>
 
           {batch && (
-            <div style={{ fontSize: 11, color: "var(--text-secondary)", background: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", borderRadius: 4, padding: "8px 10px" }}>
+            <div style={{ fontSize: 11, color: "var(--ink-2)", background: "var(--surface-2)", border: "1px solid var(--rule)", borderRadius: 2, padding: "7px 9px" }}>
               Generated {batch.count} adversarial scenarios: {batch.scenarios.map((item) => item.name).join(" · ")}
             </div>
           )}
         </div>
-      </div>
+      </Panel>
     </div>
   );
 }

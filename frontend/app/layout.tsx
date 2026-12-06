@@ -1,31 +1,34 @@
 import type { Metadata } from "next";
-import { Inter, JetBrains_Mono } from "next/font/google";
+import { IBM_Plex_Sans, IBM_Plex_Mono } from "next/font/google";
 import Sidebar from "@/components/Sidebar";
 import Topbar from "@/components/Topbar";
 import "./globals.css";
 
-const inter = Inter({
+const sans = IBM_Plex_Sans({
   subsets: ["latin"],
+  weight: ["400", "600"],
   variable: "--font-sans",
   display: "swap",
 });
-const mono = JetBrains_Mono({
+
+const mono = IBM_Plex_Mono({
   subsets: ["latin"],
+  weight: ["400", "500"],
   variable: "--font-mono",
   display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "CAIRA — SOC Incident Response Agent",
+  title: "CAIRA — Incident Response Workbench",
   description:
-    "Evidence-gated AI cybersecurity incident response platform for Security Operations Centers.",
+    "Evidence-gated incident investigation and containment review for security operations.",
 };
 
 export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${inter.variable} ${mono.variable}`} suppressHydrationWarning>
+    <html lang="en" className={`${sans.variable} ${mono.variable}`} suppressHydrationWarning>
       <head>
         <script
           dangerouslySetInnerHTML={{
@@ -65,25 +68,13 @@ export default function RootLayout({
           }}
         />
       </head>
-      <body
-        suppressHydrationWarning
-        style={{
-          backgroundColor: "var(--bg-base)",
-          color: "var(--text-primary)",
-          fontFamily: "var(--font-sans), Inter, system-ui, sans-serif",
-          margin: 0,
-          padding: 0,
-          minHeight: "100vh",
-          display: "flex",
-          overflowX: "hidden",
-        }}
-      >
-        <Sidebar />
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: "100vh" }}>
-          <Topbar />
-          <main style={{ flex: 1, padding: "24px 28px", overflowY: "auto" }}>
-            {children}
-          </main>
+      <body suppressHydrationWarning>
+        <div className="app-shell">
+          <Sidebar />
+          <div className="main-column">
+            <Topbar />
+            <main className="main-content">{children}</main>
+          </div>
         </div>
       </body>
     </html>

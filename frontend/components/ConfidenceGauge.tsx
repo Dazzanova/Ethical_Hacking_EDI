@@ -1,86 +1,117 @@
 "use client";
 
+import { useConfidencePolicy } from "@/lib/useConfidencePolicy";
+
 interface ConfidenceGaugeProps {
-  confidence: number; // 0.0 to 1.0
+  confidence: number;
   classification?: string;
   showLabels?: boolean;
 }
 
-function getStyle(confidence: number) {
-  if (confidence >= 0.75) return { color: "#f87171", label: "MALICIOUS" };
-  if (confidence >= 0.40) return { color: "#fbbf24", label: "UNCERTAIN" };
-  return { color: "#34d399", label: "BENIGN" };
-}
+export default function ConfidenceGauge({
+  confidence,
+  classification,
+  showLabels = true,
+}: ConfidenceGaugeProps) {
+  const policy = useConfidencePolicy();
+  const scorePct = Math.max(0, Math.min(100, Math.round((confidence || 0) * 100)));
+  const uncertainPct = Math.max(0, Math.min(100, policy.uncertain_threshold * 100));
+  const maliciousPct = Math.max(0, Math.min(100, policy.malicious_threshold * 100));
 
-export default function ConfidenceGauge({ confidence, classification, showLabels = true }: ConfidenceGaugeProps) {
-  const scorePct = Math.max(0, Math.min(100, Math.round(confidence * 100)));
-  const { color, label } = getStyle(confidence);
-  const displayLabel = classification || label;
+  const label =
+    classification ||
+    (confidence >= policy.malicious_threshold
+      ? "MALICIOUS"
+      : confidence >= policy.uncertain_threshold
+        ? "UNCERTAIN"
+        : "BENIGN");
+
+  const tone =
+    label === "MALICIOUS" ? "danger" : label === "UNCERTAIN" ? "warn" : label === "BENIGN" ? "ok" : "neutral";
 
   return (
-    <div style={{ background: "var(--bg-elevated)", border: "1px solid var(--border-subtle)", borderRadius: 5, padding: "14px 16px" }}>
-      {/* Header row */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-        <span style={{ fontSize: 10, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em" }}>
-          Calibrated Confidence
-        </span>
+    <div className="panel" style={{ padding: "12px 14px" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+        <span className="eyebrow">Calibrated confidence</span>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span style={{ fontFamily: "monospace", fontSize: 15, fontWeight: 700, color: "var(--text-primary)" }}>
-            {confidence.toFixed(2)}
+          <span className="mono" style={{ fontSize: 16, fontWeight: 600 }}>
+            {(confidence || 0).toFixed(2)}
           </span>
-          <span
-            style={{
-              fontSize: 10,
-              fontWeight: 700,
-              padding: "2px 8px",
-              borderRadius: 3,
-              border: `1px solid ${color}40`,
-              background: `${color}12`,
-              color,
-              letterSpacing: "0.04em",
-            }}
-          >
-            {displayLabel}
-          </span>
+          <span className={`badge badge-${tone}`}>{label}</span>
         </div>
       </div>
 
-      {/* Zone labels */}
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 9, color: "var(--text-muted)", marginBottom: 5 }}>
-        <span style={{ color: "#34d399" }}>BENIGN</span>
-        <span style={{ color: "#fbbf24" }}>UNCERTAIN</span>
-        <span style={{ color: "#f87171" }}>MALICIOUS</span>
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: `${uncertainPct}fr ${Math.max(0.01, maliciousPct - uncertainPct)}fr ${Math.max(0.01, 100 - maliciousPct)}fr`,
+          fontSize: 9,
+          fontFamily: "var(--font-mono)",
+          color: "var(--muted)",
+          marginBottom: 4,
+        }}
+      >
+        <span style={{ color: "var(--ok)" }}>BENIGN</span>
+        <span style={{ color: "var(--warn)", textAlign: "center" }}>UNCERTAIN</span>
+        <span style={{ color: "var(--danger)", textAlign: "right" }}>MALICIOUS</span>
       </div>
 
-      {/* Track */}
-      <div style={{ position: "relative", height: 6, borderRadius: 2, background: "var(--border-subtle)", overflow: "hidden" }}>
-        <div style={{ position: "absolute", left: 0, top: 0, width: "40%", height: "100%", background: "rgba(52,211,153,0.1)" }} />
-        <div style={{ position: "absolute", left: "40%", top: 0, width: "35%", height: "100%", background: "rgba(251,191,36,0.1)" }} />
-        <div style={{ position: "absolute", left: "75%", top: 0, width: "25%", height: "100%", background: "rgba(248,113,113,0.1)" }} />
-        {/* Fill */}
+      <div className="meter-track" style={{ height: 7 }}>
+        <div style={{ position: "absolute", inset: 0, background: "var(--ok-soft)" }} />
         <div
           style={{
             position: "absolute",
-            left: 0,
+            left: `${uncertainPct}%`,
+            width: `${Math.max(0, maliciousPct - uncertainPct)}%`,
             top: 0,
+            bottom: 0,
+            background: "var(--warn-soft)",
+          }}
+        />
+        <div
+          style={{
+            position: "absolute",
+            left: `${maliciousPct}%`,
+            right: 0,
+            top: 0,
+            bottom: 0,
+            background: "var(--danger-soft)",
+          }}
+        />
+        <div
+          className="meter-fill"
+          style={{
             width: `${scorePct}%`,
-            height: "100%",
-            background: color,
-            opacity: 0.55,
+            background:
+              label === "MALICIOUS"
+                ? "var(--danger)"
+                : label === "UNCERTAIN"
+                  ? "var(--warn)"
+                  : "var(--ok)",
+            opacity: 0.7,
             transition: "width 0.2s ease",
           }}
         />
-        {/* Threshold dividers */}
-        <div style={{ position: "absolute", left: "40%", top: 0, width: 1, height: "100%", background: "var(--bg-surface)" }} />
-        <div style={{ position: "absolute", left: "75%", top: 0, width: 1, height: "100%", background: "var(--bg-surface)" }} />
+        <div style={{ position: "absolute", left: `${uncertainPct}%`, top: 0, bottom: 0, width: 1, background: "var(--surface)" }} />
+        <div style={{ position: "absolute", left: `${maliciousPct}%`, top: 0, bottom: 0, width: 1, background: "var(--surface)" }} />
       </div>
 
-      {/* Range labels */}
       {showLabels && (
-        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 9, color: "var(--text-muted)", marginTop: 5 }}>
-          <span>0.00 – 0.39</span>
-          <span>0.40 – 0.74</span>
-          <span>0.75 – 1.00</span>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            fontSize: 9,
+            color: "var(--muted)",
+            fontFamily: "var(--font-mono)",
+            marginTop: 4,
+          }}
+        >
+          <span>0.00</span>
+          <span>
+            {policy.uncertain_threshold.toFixed(2)} / {policy.malicious_threshold.toFixed(2)}
+          </span>
+          <span>1.00</span>
         </div>
       )}
     </div>
