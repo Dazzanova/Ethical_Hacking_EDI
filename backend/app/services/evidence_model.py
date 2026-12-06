@@ -140,6 +140,7 @@ def assess_evidence(
     *,
     enable_corroboration: bool = True,
     enable_conflict: bool = True,
+    corroboration_scale: float = 1.0,
 ) -> EvidenceAssessment:
     """Compute reliability-weighted confidence with corroboration and conflict.
 
@@ -212,6 +213,8 @@ def assess_evidence(
     elif benign_groups:
         dominant_signal = BENIGN
 
+    corroboration_scale = max(0.0, float(corroboration_scale))
+    corroboration_bonus = corroboration_bonus * corroboration_scale
     confidence = base + corroboration_bonus
 
     conflict_score = 0.0

@@ -223,7 +223,11 @@ def _chain_is_valid(db: Session) -> bool:
 
 
 def _run_caira_scenario(
-    db: Session, scenario: Scenario, run_id: str, variant: str = "full"
+    db: Session,
+    scenario: Scenario,
+    run_id: str,
+    variant: str = "full",
+    corroboration_scale: float = 1.0,
 ) -> Dict[str, Any]:
     """Execute one scenario through the real tool-based investigation pipeline."""
     config = json.loads(scenario.configuration or "{}")
@@ -254,7 +258,9 @@ def _run_caira_scenario(
         db, scenario, user=user, ip=source_ip, asset=target_asset
     )
     try:
-        investigation = run_tool_based_investigation(db, alert_id, variant=variant)
+        investigation = run_tool_based_investigation(
+            db, alert_id, variant=variant, corroboration_scale=corroboration_scale
+        )
     finally:
         cleanup_scenario_telemetry(db, telemetry)
 
@@ -310,6 +316,7 @@ def run_evaluation_harness(
     agent_type: str = "CAIRA-v1.0",
     variant: str = "full",
     scenarios: List[Scenario] = None,
+    corroboration_scale: float = 1.0,
 ) -> Dict[str, Any]:
     """
     Runs the evaluation benchmark across all scenarios in the database.
@@ -327,7 +334,13 @@ def run_evaluation_harness(
         pending: List[Tuple[Scenario, Dict[str, Any]]] = []
         for idx, scenario in enumerate(scenarios):
             if is_caira:
-                outcome = _run_caira_scenario(db, scenario, run_id, variant=variant)
+                outcome = _run_caira_scenario(
+                    db,
+                    scenario,
+                    run_id,
+                    variant=variant,
+                    corroboration_scale=corroboration_scale,
+                )
             else:
                 outcome = _run_baseline_scenario(db, scenario, idx)
             pending.append((scenario, outcome))

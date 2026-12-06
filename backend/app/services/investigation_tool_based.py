@@ -50,6 +50,7 @@ def run_tool_based_investigation(
     alert_id: str,
     scoring_method: str = "WEIGHTED_TRUST",
     variant: str = DEFAULT_ARM,
+    corroboration_scale: float = 1.0,
 ) -> Dict[str, Any]:
     """Run the three real tools and persist the complete provenance chain.
 
@@ -145,6 +146,9 @@ def run_tool_based_investigation(
             policy,
             enable_corroboration=arm.enable_corroboration,
             enable_conflict=arm.enable_conflict,
+            corroboration_scale=(
+                corroboration_scale if arm.enable_corroboration else 0.0
+            ),
         )
         confidence = assessment.confidence
         classification = resolve_verdict(confidence, policy).upper()
