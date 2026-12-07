@@ -23,11 +23,13 @@ export default function ScenariosPage() {
   const [expectedResult, setExpectedResult] = useState("UNCERTAIN");
   const [creating, setCreating] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [error, setError] = useState("");
   const [batch, setBatch] = useState<{ count: number; scenarios: { name: string }[] } | null>(null);
 
   const handleCreate = async () => {
     setCreating(true);
     setSuccess(false);
+    setError("");
     try {
       await createScenario({
         name,
@@ -41,7 +43,7 @@ export default function ScenariosPage() {
       });
       setSuccess(true);
     } catch (err) {
-      console.error("Scenario creation failed:", err);
+      setError(err instanceof Error ? err.message : "Scenario creation failed.");
     } finally {
       setCreating(false);
     }
@@ -49,12 +51,13 @@ export default function ScenariosPage() {
 
   const handleGenerateBatch = async () => {
     setCreating(true);
+    setError("");
     try {
       const manifest = await generateScenarios(5, 0);
       setBatch(manifest);
       setSuccess(false);
     } catch (err) {
-      console.error("Adversarial generation failed:", err);
+      setError(err instanceof Error ? err.message : "Adversarial generation failed.");
     } finally {
       setCreating(false);
     }
@@ -98,6 +101,8 @@ export default function ScenariosPage() {
               <input className="field mono" value={targetAsset} onChange={(event) => setTargetAsset(event.target.value)} />
             </Field>
           </div>
+
+          {error && <div role="alert" className="badge" style={{ color: "var(--danger)", borderColor: "var(--danger)" }}>{error}</div>}
 
           <div className="toolbar">
             <button className="btn btn-primary" onClick={handleCreate} disabled={creating}>

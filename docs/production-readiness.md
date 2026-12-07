@@ -16,7 +16,9 @@ the completion roadmap.
   ```
 
 - **Database:** PostgreSQL 15+ is required for production. SQLite remains
-  supported for development, CI, and single-user demos.
+  supported for development, CI, and single-user demos. Production startup fails
+  closed when the resolved database URL is SQLite or schema auto-creation is
+  enabled.
 - **Container:** the backend image applies `alembic upgrade head` before
   starting uvicorn. `docker-compose.yml` sets `CAIRA_ENV=production` and
   `CAIRA_AUTO_CREATE_SCHEMA=false`.
@@ -77,13 +79,16 @@ current tracked files contain placeholders only.
 ## Authentication and authorization
 
 Authorization is enforced on every privileged endpoint through role
-permissions. Authentication of the role depends on configuration:
+permissions. When authentication is configured, all `/api/*` requests—including
+sensitive reads—require credentials; `/health`, `/ready`, and framework docs are
+outside that API gate. Production startup fails closed unless credential-bound
+`CAIRA_ROLE_KEYS` are configured. Authentication of the role depends on environment:
 
-- **Bound roles (recommended, production):** set
-  `CAIRA_ROLE_KEYS="admin=<key>,tier2=<key>,analyst=<key>"`. A mutating request
-  must present one of those keys in `X-API-Key`; the matching role is attached
-  to the request. `X-Role` is ignored, so a key cannot claim a role it was not
-  issued.
+- **Bound roles (required, production):** set
+  `CAIRA_ROLE_KEYS="admin=<key>,tier2=<key>,analyst=<key>"`. Every `/api/*`
+  request must present one of those keys in `X-API-Key`; the matching role is
+  attached to the request. `X-Role` is ignored, so a key cannot claim a role it
+  was not issued. The backend refuses production startup without this setting.
 - **Shared key (development):** with only `CAIRA_API_KEY` set, any holder can
   authenticate and `X-Role` selects the role. This is convenient locally but
   should not be used where containment is enabled.
@@ -91,9 +96,14 @@ permissions. Authentication of the role depends on configuration:
   warning.
 
 Role keys take precedence over `CAIRA_API_KEY` when both are set. Keys are
-compared in constant time and never logged or stored. Browser deployments should
-use a backend-for-frontend or OIDC rather than embedding service keys in the
-frontend; per-user identity and key rotation are out of scope.
+compared in constant time and never logged or stored. The Next.js UI uses a same-origin server-side API proxy. In production, the
+proxy and session endpoint fail closed unless `CAIRA_UI_ACCESS_TOKEN` is set.
+Successful sign-in stores it in an HTTP-only, `SameSite=Strict` cookie; the
+proxy checks it before forwarding requests. The UI token is a shared access
+gate, not per-user identity. The proxy's `CAIRA_FRONTEND_API_KEY` is runtime-only
+and must never be supplied through a `NEXT_PUBLIC_*` variable or Docker build
+argument. Use a least-privilege role key for the proxy. Multi-user deployments
+should add OIDC/session identity rather than sharing credentials.
 
 **Encryption at rest** is delegated to the database and volume layer: use
 PostgreSQL with storage encryption (or a managed service with encryption

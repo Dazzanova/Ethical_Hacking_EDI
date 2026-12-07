@@ -1,11 +1,14 @@
 """Credential-bound RBAC: API keys determine roles, X-Role is not trusted."""
 
+import csv
+import io
+
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 from app.database import get_db
 from app.main import _safety_guard, app
-from app.models.domain import Alert, Decision
+from app.models.domain import Alert, AuditTrail, Decision
 from app.services.health import production_checks
 from app.services.identity import get_actor, parse_role_keys
 
@@ -160,12 +163,12 @@ def test_without_role_keys_legacy_header_still_works(test_db, monkeypatch):
         app.dependency_overrides.clear()
 
 
-def test_production_warns_when_roles_are_not_bound(monkeypatch):
+def test_production_fails_closed_when_roles_are_not_bound(monkeypatch):
     monkeypatch.setenv("CAIRA_ENV", "production")
     monkeypatch.setenv("CAIRA_API_KEY", ADMIN_KEY)
     monkeypatch.delenv("CAIRA_ROLE_KEYS", raising=False)
-    warnings = production_checks()["warnings"]
-    assert any("CAIRA_ROLE_KEYS" in warning for warning in warnings)
+    checks = production_checks()
+    assert any("CAIRA_ROLE_KEYS" in error for error in checks["errors"])
 
 
 def test_production_accepts_bound_role_keys(monkeypatch):
@@ -173,9 +176,82 @@ def test_production_accepts_bound_role_keys(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://user:pass@db/caira")
     monkeypatch.delenv("CAIRA_API_KEY", raising=False)
     monkeypatch.setenv("CAIRA_ROLE_KEYS", f"admin={ADMIN_KEY}")
-    warnings = production_checks()["warnings"]
-    assert not any("CAIRA_ROLE_KEYS" in warning for warning in warnings)
-    assert not any("unauthenticated" in warning for warning in warnings)
+    checks = production_checks()
+    assert not checks["errors"]
+    assert not any("CAIRA_ROLE_KEYS" in warning for warning in checks["warnings"])
+
+
+def test_role_bound_credentials_protect_sensitive_reads(test_db, monkeypatch):
+    monkeypatch.setenv("CAIRA_ROLE_KEYS", f"admin={ADMIN_KEY}")
+    client = _client(test_db)
+    try:
+        assert client.get("/api/alerts").status_code == 401
+        allowed = client.get("/api/alerts", headers={"X-API-Key": ADMIN_KEY})
+        assert allowed.status_code == 200
+        assert client.get("/health").status_code == 200
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_legacy_containment_is_gated_and_audited(test_db, monkeypatch):
+    monkeypatch.setenv("CAIRA_ROLE_KEYS", f"analyst={ANALYST_KEY}")
+    _alert(test_db, "ALT-RBAC-LEGACY-CONTAIN")
+    test_db.query(Decision).filter_by(alert_id="ALT-RBAC-LEGACY-CONTAIN").delete()
+    test_db.commit()
+    client = _client(test_db)
+    try:
+        denied = client.post(
+            "/api/incidents/ALT-RBAC-LEGACY-CONTAIN/simulate-containment",
+            json={"action": "ISOLATE_HOST", "idempotency_key": "legacy-action-1"},
+            headers={"X-API-Key": ANALYST_KEY, "X-Role": "admin"},
+        )
+        assert denied.status_code == 200
+        assert denied.json()["status"] == "DENIED"
+        assert test_db.query(Alert).filter_by(alert_id="ALT-RBAC-LEGACY-CONTAIN").one().status == "ESCALATED"
+        assert test_db.query(AuditTrail).filter_by(
+            alert_id="ALT-RBAC-LEGACY-CONTAIN", event_type="ACTION_SIMULATION_REQUESTED"
+        ).count() == 1
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_legacy_escalation_requires_permission_and_records_audit(test_db, monkeypatch):
+    monkeypatch.setenv("CAIRA_ROLE_KEYS", f"analyst={ANALYST_KEY}")
+    _alert(test_db, "ALT-RBAC-ESCALATE")
+    alert = test_db.query(Alert).filter_by(alert_id="ALT-RBAC-ESCALATE").one()
+    alert.status = "INGESTED"
+    test_db.commit()
+    client = _client(test_db)
+    try:
+        response = client.post(
+            "/api/incidents/ALT-RBAC-ESCALATE/escalate",
+            headers={"X-API-Key": ANALYST_KEY, "X-Actor": "forged-user"},
+        )
+        assert response.status_code == 200
+        assert test_db.query(Alert).filter_by(alert_id="ALT-RBAC-ESCALATE").one().status == "ESCALATED"
+        assert test_db.query(AuditTrail).filter_by(
+            alert_id="ALT-RBAC-ESCALATE", event_type="INCIDENT_ESCALATED"
+        ).count() == 1
+        assert response.json()["analyst_brief"]["classification"] == "MALICIOUS"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_incident_csv_is_escaped_and_formula_safe(test_db):
+    _alert(test_db, "ALT-CSV")
+    alert = test_db.query(Alert).filter_by(alert_id="ALT-CSV").one()
+    alert.type = '=HYPERLINK("http://untrusted.invalid","click"),\nInjected'
+    test_db.commit()
+    client = _client(test_db)
+    try:
+        response = client.get("/api/reports/incident")
+        assert response.status_code == 200
+        rows = list(csv.reader(io.StringIO(response.text)))
+        assert len(rows[1]) == 7
+        assert rows[1][1].startswith("'=")
+        assert rows[1][1].endswith("Injected")
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_safety_guard_reflects_action_posture(monkeypatch):

@@ -238,14 +238,14 @@ def run_tool_based_investigation(
 
         tx.record_event(
             event_type=(
-                "ACTION_SIMULATED" if action != "NONE" else "ACTION_DEFERRED"
+                "ACTION_RECOMMENDED" if action != "NONE" else "ACTION_DEFERRED"
             ),
             reasoning_step=(
-                "Simulated containment requested."
+                "A gated containment action is recommended; no adapter was dispatched."
                 if action != "NONE"
                 else "No automated action; alert remains monitored."
             ),
-            event_content={"action": action, "simulated": True},
+            event_content={"action": action, "dispatched": False},
             actor="agent",
         )
 

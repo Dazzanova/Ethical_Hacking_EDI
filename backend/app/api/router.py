@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 import os
 import time
@@ -23,8 +25,9 @@ from app.services.trust_engine import assign_trust_tier
 from app.services.confidence_engine import calculate_confidence
 from app.services.decision_engine import evaluate_decision
 from app.services.audit_engine import verify_audit_chain, create_audit_entry, GENESIS_HASH
+from app.services.audit_appender import append_audit_record
 from app.services.investigation_integrated import run_investigation_pipeline_integrated
-from app.services.investigation import run_investigation_pipeline as run_investigation_pipeline_old
+
 from app.services.evaluator import run_evaluation_harness
 from app.services.calibration import build_calibration_report
 from app.services.decision import thresholds as confidence_thresholds
@@ -164,6 +167,14 @@ def _latest_confidence(db: Session, alert_id: str) -> float:
     return float(decision.confidence) if decision else 0.0
 
 
+def _approved_by(actor: Actor, requested: Optional[str]) -> Optional[str]:
+    if not requested:
+        return None
+    if actor.role not in {"tier2", "admin"}:
+        raise HTTPException(status_code=403, detail="Only Tier-2 or admin may approve an action")
+    return actor.name
+
+
 @api_router.get("/incidents")
 def get_incidents(db: Session = Depends(get_db)):
     return [_incident_dict(incident) for incident in list_incidents(db)]
@@ -190,15 +201,25 @@ def simulate_incident_action(
     if not alert:
         raise HTTPException(status_code=404, detail="Alert not found")
     try:
-        return simulate_decision_action(
+        result = simulate_decision_action(
             db,
             alert_id=alert_id_str,
             action=payload.action,
             confidence=_latest_confidence(db, alert_id_str),
             idempotency_key=payload.idempotency_key,
             asset_criticality=_asset_criticality(db, alert),
-            approved_by=payload.approved_by,
+            approved_by=_approved_by(actor, payload.approved_by),
         )
+        append_audit_record(
+            db,
+            alert_id_str,
+            "ACTION_SIMULATION_REQUESTED",
+            json.dumps({"actor": actor.name, "role": actor.role, **result}, sort_keys=True, default=str),
+            reasoning_step="Gated action simulation evaluated and recorded.",
+        )
+        db.commit()
+        result["safety_banner"] = "SIMULATION MODE — NO REAL INFRASTRUCTURE MODIFIED"
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -212,15 +233,24 @@ def execute_incident_action(
     if not alert:
         raise HTTPException(status_code=404, detail="Alert not found")
     try:
-        return execute_action(
+        result = execute_action(
             db,
             alert_id=alert_id_str,
             action=payload.action,
             confidence=_latest_confidence(db, alert_id_str),
             idempotency_key=payload.idempotency_key,
             asset_criticality=_asset_criticality(db, alert),
-            approved_by=payload.approved_by,
+            approved_by=_approved_by(actor, payload.approved_by),
         )
+        append_audit_record(
+            db,
+            alert_id_str,
+            "ACTION_EXECUTION_REQUESTED",
+            json.dumps({"actor": actor.name, "role": actor.role, **result}, sort_keys=True, default=str),
+            reasoning_step="Gated action execution evaluated and recorded.",
+        )
+        db.commit()
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -404,45 +434,71 @@ def investigate_incident(alert_id_str: str, req: InvestigationRequest = Investig
         raise HTTPException(status_code=500, detail=f"Investigation failed: {str(e)}")
 
 @api_router.post("/incidents/{alert_id_str}/simulate-containment")
-def simulate_containment(alert_id_str: str, db: Session = Depends(get_db)):
-    """
-    Executes a simulated containment action for an incident.
-    SAFETY GUARANTEE: No real infrastructure modified.
-    """
+def simulate_containment(
+    alert_id_str: str,
+    payload: ActionRequest,
+    db: Session = Depends(get_db),
+    actor: Actor = Depends(get_actor),
+):
+    """Compatibility route that uses the same confidence-gated simulation policy."""
+    _authorize(actor, "action:simulate")
     alert = db.query(Alert).filter(Alert.alert_id == alert_id_str).first()
     if not alert:
         raise HTTPException(status_code=404, detail="Alert not found")
-    
-    alert.status = "CONTAINED (SIMULATED)"
-    db.commit()
+    try:
+        result = simulate_decision_action(
+            db,
+            alert_id=alert_id_str,
+            action=payload.action,
+            confidence=_latest_confidence(db, alert_id_str),
+            idempotency_key=payload.idempotency_key,
+            asset_criticality=_asset_criticality(db, alert),
+            approved_by=_approved_by(actor, payload.approved_by),
+        )
+        append_audit_record(
+            db,
+            alert_id_str,
+            "ACTION_SIMULATION_REQUESTED",
+            json.dumps({"actor": actor.name, "role": actor.role, **result}, sort_keys=True, default=str),
+            reasoning_step="Gated action simulation evaluated and recorded.",
+        )
+        db.commit()
+        result["safety_banner"] = "SIMULATION MODE — NO REAL INFRASTRUCTURE MODIFIED"
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
-    return {
-        "status": "CONTAINMENT_SIMULATED",
-        "alert_id": alert_id_str,
-        "target_asset": alert.target_asset,
-        "source_ip": alert.source_ip,
-        "actions_taken": [
-            f"Simulated Host Isolation applied to {alert.target_asset}",
-            f"Simulated Firewall Ingress Block created for IP {alert.source_ip}",
-            f"Simulated Session Revocation for user {alert.user}"
-        ],
-        "safety_banner": "SIMULATION MODE — NO REAL INFRASTRUCTURE MODIFIED"
-    }
 
 @api_router.post("/incidents/{alert_id_str}/escalate")
-def escalate_incident(alert_id_str: str, db: Session = Depends(get_db)):
-    """
-    Escalates an incident to human SOC Tier-2 analyst and generates analyst brief.
-    """
+def escalate_incident(
+    alert_id_str: str, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)
+):
+    """Escalate an alert with explicit authorization and a hash-chained audit event."""
+    _authorize(actor, "incident:escalate")
     alert = db.query(Alert).filter(Alert.alert_id == alert_id_str).first()
     if not alert:
         raise HTTPException(status_code=404, detail="Alert not found")
 
-    alert.status = "ESCALATED"
-    db.commit()
+    if alert.status != "ESCALATED":
+        previous_status = alert.status
+        alert.status = "ESCALATED"
+        append_audit_record(
+            db,
+            alert_id_str,
+            "INCIDENT_ESCALATED",
+            json.dumps(
+                {"actor": actor.name, "role": actor.role, "previous_status": previous_status},
+                sort_keys=True,
+            ),
+            reasoning_step="Alert escalated for human Tier-2 review.",
+        )
+        db.commit()
 
     evidence_items = db.query(Evidence).filter(Evidence.alert_id == alert_id_str).all()
-
+    decision = (
+        db.query(Decision).filter(Decision.alert_id == alert_id_str)
+        .order_by(Decision.id.desc()).first()
+    )
     return {
         "status": "ESCALATED_TO_HUMAN",
         "alert_id": alert_id_str,
@@ -452,17 +508,15 @@ def escalate_incident(alert_id_str: str, db: Session = Depends(get_db)):
             "severity": alert.severity,
             "target_asset": alert.target_asset,
             "evidence_collected_count": len(evidence_items),
-            "reasons_for_uncertainty": [
-                "Confidence score fell in middle calibration band [0.40, 0.75]",
-                "Conflicting telemetry indicators between external feed and internal logs",
-                "Critical asset classification requires human verification before containment"
-            ],
+            "classification": decision.classification if decision else "PENDING",
+            "confidence": decision.confidence if decision else None,
+            "decision_reason": decision.decision_reason if decision else "Investigation has not completed.",
             "recommended_investigation_steps": [
-                "Verify user MFA authentication logs",
-                "Execute host memory dump on staging environment",
-                "Cross-check IP with internal partner subnet registry"
-            ]
-        }
+                "Review the cited evidence and verify the source telemetry.",
+                "Confirm asset ownership and business criticality.",
+                "Document the disposition before any containment action.",
+            ],
+        },
     }
 
 # --- INVESTIGATIVE TOOLS ---
@@ -668,7 +722,7 @@ def get_tier2_queue(db: Session = Depends(get_db)):
 def claim_tier2_alert(alert_id: str, payload: FeedbackClaim, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
     _authorize(actor, "feedback:claim")
     try:
-        row = claim_alert(db, alert_id, payload.analyst or actor.name)
+        row = claim_alert(db, alert_id, actor.name)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return _feedback_dict(row)
@@ -679,7 +733,7 @@ def resolve_tier2_alert(alert_id: str, payload: FeedbackResolve, db: Session = D
     _authorize(actor, "feedback:resolve")
     try:
         row = resolve_alert(
-            db, alert_id, payload.analyst or actor.name, payload.verdict, payload.rationale
+            db, alert_id, actor.name, payload.verdict, payload.rationale
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -768,12 +822,7 @@ def get_dashboard_metrics(db: Session = Depends(get_db)):
     fp_rate = round(sum(1 for r in eval_results if r.false_positive) / len(eval_results), 2) if eval_results else 0.0
     egar = round(sum(r.egar for r in eval_results) / len(eval_results), 2) if eval_results else 0.0
 
-    audit_rows = (
-        db.query(AuditTrail)
-        .filter(AuditTrail.is_evaluation.is_(False))
-        .order_by(AuditTrail.id.asc())
-        .all()
-    )
+    audit_rows = db.query(AuditTrail).order_by(AuditTrail.id.asc()).all()
     audit_verification = verify_audit_chain([
         {
             "previous_hash": r.previous_hash,
@@ -910,33 +959,41 @@ def get_database_schema():
 # --- REPORT GENERATION API ---
 @api_router.get("/reports/{report_type}")
 def generate_report(report_type: str, db: Session = Depends(get_db)):
-    """
-    Generates downloadable reports (Incident, Evaluation, Audit, or Scenario report).
-    """
+    """Generate a correctly escaped CSV export with spreadsheet formula safety."""
+    output = io.StringIO(newline="")
+    writer = csv.writer(output, lineterminator="\r\n")
+
+    def write_row(values):
+        safe_values = []
+        for value in values:
+            text_value = "" if value is None else str(value)
+            if text_value.lstrip(" \t\r\n").startswith(("=", "+", "-", "@")):
+                text_value = "'" + text_value
+            safe_values.append(text_value)
+        writer.writerow(safe_values)
+
     if report_type == "incident":
-        alerts = db.query(Alert).all()
-        content = "Incident ID,Type,Severity,Source IP,Target Asset,Status,Timestamp\n"
-        for a in alerts:
-            content += f"{a.alert_id},{a.type},{a.severity},{a.source_ip},{a.target_asset},{a.status},{a.timestamp}\n"
-        return Response(content=content, media_type="text/csv", headers={"Content-Disposition": "attachment; filename=caira_incident_report.csv"})
-    
+        write_row(["Incident ID", "Type", "Severity", "Source IP", "Target Asset", "Status", "Timestamp"])
+        for alert in db.query(Alert).order_by(Alert.id.asc()).all():
+            write_row([alert.alert_id, alert.type, alert.severity, alert.source_ip, alert.target_asset, alert.status, alert.timestamp])
     elif report_type == "audit":
-        audits = db.query(AuditTrail).order_by(AuditTrail.id.asc()).all()
-        content = "Audit ID,Alert ID,Event Type,Previous Hash,Current Hash,Verification Status,Timestamp\n"
-        for au in audits:
-            content += f"{au.audit_id},{au.alert_id},{au.event_type},{au.previous_hash},{au.current_hash},{au.verification_status},{au.timestamp}\n"
-        return Response(content=content, media_type="text/csv", headers={"Content-Disposition": "attachment; filename=caira_audit_report.csv"})
-
+        write_row(["Audit ID", "Alert ID", "Event Type", "Previous Hash", "Current Hash", "Verification Status", "Timestamp"])
+        for audit in db.query(AuditTrail).order_by(AuditTrail.id.asc()).all():
+            write_row([audit.audit_id, audit.alert_id, audit.event_type, audit.previous_hash, audit.current_hash, audit.verification_status, audit.timestamp])
     elif report_type == "evaluation":
-        evals = db.query(Evaluation).all()
-        content = "Scenario ID,Agent Version,Confidence,Predicted Class,Expected Class,Action,EGAR,False Positive,Audit Completeness,TTFC\n"
-        for e in evals:
-            content += f"{e.scenario_id},{e.agent_version},{e.confidence},{e.predicted_class},{e.expected_class},{e.action},{e.egar},{e.false_positive},{e.audit_completeness},{e.ttfc}\n"
-        return Response(content=content, media_type="text/csv", headers={"Content-Disposition": "attachment; filename=caira_evaluation_report.csv"})
+        write_row(["Scenario ID", "Agent Version", "Confidence", "Predicted Class", "Expected Class", "Action", "EGAR", "False Positive", "Audit Completeness", "TTFC"])
+        for evaluation in db.query(Evaluation).order_by(Evaluation.id.asc()).all():
+            write_row([evaluation.scenario_id, evaluation.agent_version, evaluation.confidence, evaluation.predicted_class, evaluation.expected_class, evaluation.action, evaluation.egar, evaluation.false_positive, evaluation.audit_completeness, evaluation.ttfc])
+    elif report_type == "scenario":
+        write_row(["Scenario ID", "Name", "Category", "Expected Result", "Description"])
+        for scenario in db.query(Scenario).order_by(Scenario.id.asc()).all():
+            write_row([scenario.scenario_id, scenario.name, scenario.category, scenario.expected_result, scenario.description])
+    else:
+        raise HTTPException(status_code=404, detail="Unknown report type")
 
-    else: # Scenarios
-        scenarios = db.query(Scenario).all()
-        content = "Scenario ID,Name,Category,Expected Result,Description\n"
-        for s in scenarios:
-            content += f"{s.scenario_id},{s.name},{s.category},{s.expected_result},\"{s.description}\"\n"
-        return Response(content=content, media_type="text/csv", headers={"Content-Disposition": "attachment; filename=caira_scenarios_report.csv"})
+    filename = f"caira_{report_type}_report.csv"
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

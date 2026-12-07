@@ -155,7 +155,7 @@ export default function Tier2Page() {
 
   const handleActivateVersion = async (version: string) => {
     try {
-      await activatePolicyVersion(version, analyst);
+      await activatePolicyVersion(version);
       setMessage(`Activated policy ${version}.`);
       await refreshVersions();
     } catch (err) {

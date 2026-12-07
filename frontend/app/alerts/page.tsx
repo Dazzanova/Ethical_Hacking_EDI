@@ -15,7 +15,7 @@ import { fetchAlerts, ingestAlert } from "@/lib/api";
 import { Badge, Empty, PageHeader, Panel, formatTime, toneForSeverity } from "@/components/ui";
 
 const SAMPLE_JSON = {
-  id: "ALT-001",
+  alert_id: "ALT-001",
   type: "Brute Force Attack",
   severity: "HIGH",
   source_ip: "192.168.10.45",
@@ -44,6 +44,7 @@ export default function AlertsPage() {
   const router = useRouter();
   const [alerts, setAlerts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [status, setStatus] = useState("");
   const [severity, setSeverity] = useState("");
   const [showIngest, setShowIngest] = useState(false);
@@ -55,19 +56,33 @@ export default function AlertsPage() {
 
   const load = async (statusFilter = status, severityFilter = severity) => {
     setLoading(true);
+    setLoadError("");
     try {
       const data = await fetchAlerts(statusFilter || undefined, severityFilter || undefined);
       setAlerts(data || []);
     } catch (err) {
-      console.error("Failed to load alerts:", err);
+      setLoadError(err instanceof Error ? err.message : "Failed to load alerts.");
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    load(status, severity);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    let cancelled = false;
+    fetchAlerts(status || undefined, severity || undefined)
+      .then((data) => {
+        if (!cancelled) {
+          setAlerts(data || []);
+          setLoadError("");
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setLoadError(err instanceof Error ? err.message : "Failed to load alerts.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
   }, [status, severity]);
 
   const handleIngest = async () => {
@@ -101,7 +116,7 @@ export default function AlertsPage() {
     setJsonText(
       JSON.stringify(
         {
-          id: randomId,
+          alert_id: randomId,
           type: "Suspicious PowerShell Execution",
           severity: "HIGH",
           source_ip: `192.168.10.${Math.floor(Math.random() * 200)}`,
@@ -136,6 +151,8 @@ export default function AlertsPage() {
           </>
         }
       />
+
+      {loadError && <div role="alert" className="badge" style={{ color: "var(--danger)", borderColor: "var(--danger)" }}>Alert queue unavailable: {loadError}</div>}
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 8 }}>
         <div className="stat">
@@ -258,12 +275,12 @@ export default function AlertsPage() {
         meta={`${loading ? "loading" : alerts.length} records`}
         actions={
           <div className="toolbar">
-            <select className="field" value={status} onChange={(event) => setStatus(event.target.value)} style={{ width: "auto" }}>
+            <select className="field" value={status} onChange={(event) => { setLoading(true); setStatus(event.target.value); }} style={{ width: "auto" }}>
               {STATUSES.map((item) => (
                 <option key={item || "all"} value={item}>{item || "All statuses"}</option>
               ))}
             </select>
-            <select className="field" value={severity} onChange={(event) => setSeverity(event.target.value)} style={{ width: "auto" }}>
+            <select className="field" value={severity} onChange={(event) => { setLoading(true); setSeverity(event.target.value); }} style={{ width: "auto" }}>
               {SEVERITIES.map((item) => (
                 <option key={item || "all"} value={item}>{item || "All severities"}</option>
               ))}

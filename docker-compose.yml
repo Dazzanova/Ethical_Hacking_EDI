@@ -11,8 +11,9 @@ services:
       - CAIRA_AUTO_CREATE_SCHEMA=false
       - OPENAI_COMPAT_API_KEY=${OPENAI_COMPAT_API_KEY:-}
       - CAIRA_API_KEY=${CAIRA_API_KEY:-}
+      - CAIRA_ROLE_KEYS=${CAIRA_ROLE_KEYS:-}
       - CAIRA_ALLOWED_ORIGINS=http://localhost:3000
-      - CAIRA_SEED_DEMO_DATA=true
+      - CAIRA_SEED_DEMO_DATA=${CAIRA_SEED_DEMO_DATA:-false}
     depends_on:
       db:
         condition: service_healthy
@@ -22,8 +23,12 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_API_URL: http://localhost:8000/api
-        NEXT_PUBLIC_CAIRA_API_KEY: ${CAIRA_API_KEY:-}
+        NEXT_PUBLIC_API_URL: /api/backend
+    environment:
+      - CAIRA_BACKEND_URL=http://backend:8000
+      - CAIRA_FRONTEND_API_KEY=${CAIRA_FRONTEND_API_KEY:-}
+      - CAIRA_FRONTEND_ROLE=${CAIRA_FRONTEND_ROLE:-analyst}
+      - CAIRA_UI_ACCESS_TOKEN=${CAIRA_UI_ACCESS_TOKEN:-}
     ports:
       - "3000:3000"
     depends_on:

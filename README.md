@@ -126,7 +126,7 @@ npm run build
 
 ## End-to-End Demo Flow
 
-1. Open `http://localhost:3000` to view the **CAIRA Landing Page & System Architecture Map**.
+1. Open `http://localhost:3000` to view the **CAIRA Landing Page & System Architecture Map**. Browser API calls use a same-origin Next.js proxy; backend credentials stay server-side and caller-supplied role headers are not forwarded.
 2. Click **Launch SOC Dashboard** to view live metrics and distributions.
 3. Select incident **ALT-001 (Brute Force Attack)** and click **Start Investigation**.
 4. Watch the 10-stage pipeline execute, inspect the 3 tool lookups, view trust tier badges, and examine the decision modal.
@@ -172,8 +172,12 @@ Copy `backend/.env.example` to `backend/.env` and set the required API key for y
 | `ANTHROPIC_API_KEY` | `provider: anthropic` | Anthropic API key for Claude models |
 | `OPENAI_COMPAT_API_KEY` | `provider: openai_compat` | API key for any OpenAI-compatible provider (BharatCode, Groq, Together, OpenAI, local servers) |
 | `DATABASE_URL` | optional | Overrides `database.url` from `config.yaml` |
-| `CAIRA_API_KEY` | optional | When set, mutating API requests require `X-API-Key` |
-| `CAIRA_ROLE_KEYS` | production | Comma-separated `role=key` map that binds roles to API keys; when set, `X-Role` is ignored |
+| `CAIRA_API_KEY` | optional | Shared-key development mode; never expose this key to browsers |
+| `CAIRA_ROLE_KEYS` | production | Required in production; comma-separated `role=key` map that binds every API request to a role. `X-Role` is ignored |
+| `CAIRA_FRONTEND_API_KEY` | frontend runtime | Server-only credential forwarded by the Next.js API proxy; in production use a least-privilege key included in `CAIRA_ROLE_KEYS` |
+| `CAIRA_UI_ACCESS_TOKEN` | production frontend | Required shared UI sign-in token; stored in an HTTP-only, same-site cookie after login. Use a high-entropy secret and rotate it regularly. |
+| `CAIRA_FRONTEND_ROLE` | frontend runtime | Development proxy role header (defaults to `analyst`); ignored by backend when role-bound credentials are configured |
+| `CAIRA_BACKEND_URL` | frontend runtime | Backend origin for the server-side API proxy (Compose default `http://backend:8000`) |
 | `CAIRA_ALLOWED_ORIGINS` | optional | Comma-separated CORS allowlist (default `http://localhost:3000`) |
 | `CAIRA_SEED_DEMO_DATA` | optional | Seed demo data on startup (`true` by default); evaluations are never run automatically |
 | `CAIRA_ENV` | optional | `production` enables strict startup checks |
@@ -188,7 +192,7 @@ Copy `backend/.env.example` to `backend/.env` and set the required API key for y
 | `CAIRA_LOG_LEVEL` / `CAIRA_LOG_FORMAT` | optional | Logging controls; logs are JSON unless `CAIRA_LOG_FORMAT=text` |
 | `CAIRA_RETENTION_DAYS` | optional | Operational retention window (default `90`) |
 
-The app will **fail fast** at startup if the required API key for the configured provider is missing — no silent fallbacks.
+The app will **fail fast** at startup if the required API key for the configured provider is missing — no silent fallbacks. Production backend startup fails closed unless PostgreSQL, Alembic-managed schema, and `CAIRA_ROLE_KEYS` are configured; the frontend proxy is unavailable unless `CAIRA_UI_ACCESS_TOKEN` is set. For Compose, provide role keys, set `CAIRA_FRONTEND_API_KEY` to the least-privilege frontend credential (for example an analyst key), and configure a high-entropy UI token. Do not put backend credentials in `NEXT_PUBLIC_*` variables or Docker build arguments. This is a shared-token access gate, not per-user SSO; use OIDC for multi-user deployments.
 
 ### Switching Providers
 

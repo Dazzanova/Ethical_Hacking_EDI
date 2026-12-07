@@ -78,7 +78,6 @@ export default function AgentReasoningPage() {
 
   useEffect(() => {
     if (!selectedAlertId) return;
-    setLoading(true);
     Promise.all([fetchAlertDetail(selectedAlertId), fetchEvidence(selectedAlertId)])
       .then(([alertDetail, evidenceData]) => {
         setSelectedAlert(alertDetail);
@@ -118,7 +117,7 @@ export default function AgentReasoningPage() {
         subtitle="Recompute the decision from the persisted evidence. The weighted-trust view is the production path; the unweighted average is a comparison view."
         actions={
           <div className="toolbar">
-            <select className="field" value={selectedAlertId} onChange={(event) => setSelectedAlertId(event.target.value)} style={{ width: "auto", maxWidth: 300 }}>
+            <select className="field" value={selectedAlertId} onChange={(event) => { setLoading(true); setSelectedAlertId(event.target.value); }} style={{ width: "auto", maxWidth: 300 }}>
               {alerts.map((alert) => (
                 <option key={alert.alert_id} value={alert.alert_id}>
                   {alert.alert_id} — {alert.type} ({alert.severity})

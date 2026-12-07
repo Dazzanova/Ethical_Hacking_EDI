@@ -137,13 +137,25 @@ def run_investigation_pipeline_integrated(
         # Step 3: Record Evidence items
         # Each evidence item in evidence_log corresponds to one ToolCall
         evidence_items_data = []
+        raw_citations = set(
+            raw_decision.cited_evidence
+            if isinstance(raw_decision.cited_evidence, list)
+            else []
+        )
+        persisted_citations = []
         for idx, evidence_item in enumerate(evidence_log):
             tool_name = getattr(evidence_item, "source_tool", "unknown_tool")
             tier = str(getattr(evidence_item, "trust_tier", "UNTRUSTED")).upper()
             raw_strength = float(getattr(evidence_item, "raw_strength", 0.0))
-            
+            temporary_id = getattr(evidence_item, "evidence_id", None)
+            persisted_id = f"EV-{tool_name[:3].upper()}-{alert_id_str[-4:]}-{uuid4().hex[:6]}"
+            normalized_tool = tool_name.removesuffix("_tool")
+            cited = temporary_id in raw_citations or tool_name in raw_citations or normalized_tool in raw_citations
+            if cited:
+                persisted_citations.append(persisted_id)
+
             evidence_items_data.append({
-                "evidence_id": f"EV-{tool_name[:3].upper()}-{alert_id_str[-4:]}-{uuid4().hex[:6]}",
+                "evidence_id": persisted_id,
                 "tool_name": tool_name,
                 "evidence_type": "AGENT_LOOKUP",
                 "content": getattr(evidence_item, "content", {}),
@@ -156,7 +168,7 @@ def run_investigation_pipeline_integrated(
                 }.get(tier, 0.2),
                 "reason": f"Tool evidence from {tool_name}",
                 "raw_strength": raw_strength,
-                "cited": tool_name in getattr(raw_decision, "cited_evidence", [])
+                "cited": cited
             })
         
         evidence_records = tx.record_evidence(evidence_items_data)
@@ -229,7 +241,7 @@ def run_investigation_pipeline_integrated(
                     else ""
                 )
             ),
-            cited_evidence=raw_decision.cited_evidence if isinstance(raw_decision.cited_evidence, list) else []
+            cited_evidence=persisted_citations
         )
         
         # Step 6: Record Audit Trail
@@ -248,16 +260,16 @@ def run_investigation_pipeline_integrated(
         )
         tx.record_event(
             event_type=(
-                "ACTION_SIMULATED"
+                "ACTION_RECOMMENDED"
                 if decision.action.lower() != "none"
                 else "ACTION_DEFERRED"
             ),
             reasoning_step=(
-                "Simulated containment requested."
+                "A gated containment action is recommended; no adapter was dispatched."
                 if decision.action.lower() != "none"
                 else "No automated action; alert remains monitored."
             ),
-            event_content={"action": decision.action, "simulated": True},
+            event_content={"action": decision.action, "dispatched": False},
             actor="agent",
         )
         

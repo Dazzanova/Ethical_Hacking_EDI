@@ -1,20 +1,19 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api";
-const API_KEY = process.env.NEXT_PUBLIC_CAIRA_API_KEY;
-
-const AUTH_HEADERS: Record<string, string> = API_KEY
-  ? { "X-API-Key": API_KEY }
-  : {};
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/backend";
 
 async function apiFetch(url: string, init?: RequestInit) {
   const res = await fetch(url, {
     ...init,
-    headers: {
-      ...AUTH_HEADERS,
-      ...(init?.headers || {}),
-    },
+    headers: { ...(init?.headers || {}) },
   });
   if (!res.ok) {
-    throw new Error(`${init?.method || "GET"} ${url} failed with ${res.status}`);
+    let detail = "";
+    try {
+      const body = await res.clone().json();
+      detail = typeof body.detail === "string" ? `: ${body.detail}` : "";
+    } catch {
+      // Some upstream errors are not JSON; preserve the status either way.
+    }
+    throw new Error(`${init?.method || "GET"} ${url} failed with ${res.status}${detail}`);
   }
   return res;
 }
@@ -59,8 +58,10 @@ export async function runInvestigation(alertId: string, scoringMethod: string = 
 }
 
 export async function simulateContainment(alertId: string) {
-  const res = await apiFetch(`${API_BASE}/incidents/${alertId}/simulate-containment`, {
+  const res = await apiFetch(`${API_BASE}/incidents/${encodeURIComponent(alertId)}/actions/simulate`, {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "ISOLATE_HOST", idempotency_key: crypto.randomUUID() }),
   });
   return res.json();
 }
@@ -156,11 +157,7 @@ export async function executeIncidentAction(
 ) {
   const res = await apiFetch(`${API_BASE}/incidents/${encodeURIComponent(alertId)}/actions/execute`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Role": "admin",
-      "X-Actor": "root@caira.local",
-    },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
   return res.json();
@@ -181,17 +178,12 @@ export async function fetchContainmentCandidates() {
 export async function approveContainmentCandidate(
   candidateId: string,
   payload: { note?: string; idempotency_key?: string } = {},
-  role: string = "tier2",
 ) {
   const res = await apiFetch(
     `${API_BASE}/containment-candidates/${encodeURIComponent(candidateId)}/approve`,
     {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Role": role,
-        "X-Actor": `${role}@caira.local`,
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     },
   );
@@ -201,17 +193,12 @@ export async function approveContainmentCandidate(
 export async function rejectContainmentCandidate(
   candidateId: string,
   payload: { note?: string } = {},
-  role: string = "tier2",
 ) {
   const res = await apiFetch(
     `${API_BASE}/containment-candidates/${encodeURIComponent(candidateId)}/reject`,
     {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Role": role,
-        "X-Actor": `${role}@caira.local`,
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     },
   );
@@ -228,14 +215,10 @@ export async function fetchTier2Queue() {
   return res.json();
 }
 
-export async function claimTier2Alert(
-  alertId: string,
-  analyst: string,
-  role: string = "tier2",
-) {
+export async function claimTier2Alert(alertId: string, analyst: string) {
   const res = await apiFetch(`${API_BASE}/tier2/${encodeURIComponent(alertId)}/claim`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Actor": analyst, "X-Role": role },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ analyst }),
   });
   return res.json();
@@ -244,15 +227,10 @@ export async function claimTier2Alert(
 export async function resolveTier2Alert(
   alertId: string,
   payload: { analyst: string; verdict: string; rationale: string },
-  role: string = "tier2",
 ) {
   const res = await apiFetch(`${API_BASE}/tier2/${encodeURIComponent(alertId)}/resolve`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Actor": payload.analyst,
-      "X-Role": role,
-    },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
   return res.json();
@@ -263,14 +241,9 @@ export async function fetchFeedback() {
   return res.json();
 }
 
-export async function recalibratePolicy(
-  apply: boolean = false,
-  actor: string = "root@caira.local",
-  role: string = "admin",
-) {
+export async function recalibratePolicy(apply: boolean = false) {
   const res = await apiFetch(`${API_BASE}/feedback/recalibrate?apply=${apply ? "true" : "false"}`, {
     method: "POST",
-    headers: { "X-Actor": actor, "X-Role": role },
   });
   return res.json();
 }
@@ -280,17 +253,10 @@ export async function fetchPolicyVersions() {
   return res.json();
 }
 
-export async function activatePolicyVersion(
-  version: string,
-  actor: string = "root@caira.local",
-  role: string = "admin",
-) {
+export async function activatePolicyVersion(version: string) {
   const res = await apiFetch(
     `${API_BASE}/evaluation/policy/versions/${encodeURIComponent(version)}/activate`,
-    {
-      method: "POST",
-      headers: { "X-Actor": actor, "X-Role": role },
-    },
+    { method: "POST" },
   );
   return res.json();
 }
@@ -309,18 +275,10 @@ export async function createScenario(payload: any) {
   return res.json();
 }
 
-export async function generateScenarios(
-  count: number = 5,
-  seed: number = 0,
-  actor: string = "root@caira.local",
-  role: string = "admin",
-) {
+export async function generateScenarios(count: number = 5, seed: number = 0) {
   const res = await apiFetch(
     `${API_BASE}/scenarios/generate?count=${count}&seed=${seed}`,
-    {
-      method: "POST",
-      headers: { "X-Actor": actor, "X-Role": role },
-    },
+    { method: "POST" },
   );
   return res.json();
 }

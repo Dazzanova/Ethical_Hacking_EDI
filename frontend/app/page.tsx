@@ -36,10 +36,10 @@ export default function TriagePage() {
   const [audit, setAudit] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [queueErrors, setQueueErrors] = useState<Record<string, boolean>>({});
   const [refreshing, setRefreshing] = useState(false);
 
   const load = async () => {
-    setRefreshing(true);
     const results = await Promise.allSettled([
       fetchMetrics(),
       fetchAlerts(),
@@ -55,14 +55,45 @@ export default function TriagePage() {
     if (candidatesRes.status === "fulfilled") setCandidates(candidatesRes.value || []);
     if (auditRes.status === "fulfilled") setAudit(auditRes.value);
 
+    const names = ["metrics", "alerts", "incidents", "candidates", "audit"];
     const failed = results.filter((result) => result.status === "rejected").length;
-    setError(failed === results.length ? "The backend is unreachable. Start the API and refresh." : "");
+    setQueueErrors(Object.fromEntries(results.map((result, index) => [names[index], result.status === "rejected"])));
+    setError(failed === results.length
+      ? "The backend is unreachable. Start the API and refresh."
+      : failed > 0
+        ? "Some incident feeds could not be verified. Affected queues are marked unavailable."
+        : "");
     setLoading(false);
     setRefreshing(false);
   };
 
   useEffect(() => {
-    load();
+    let cancelled = false;
+    Promise.allSettled([
+      fetchMetrics(),
+      fetchAlerts(),
+      fetchIncidents(),
+      fetchContainmentCandidates(),
+      verifyAuditChain(),
+    ]).then((results) => {
+      if (cancelled) return;
+      const [metricsRes, alertsRes, incidentsRes, candidatesRes, auditRes] = results;
+      if (metricsRes.status === "fulfilled") setMetrics(metricsRes.value);
+      if (alertsRes.status === "fulfilled") setAlerts(alertsRes.value || []);
+      if (incidentsRes.status === "fulfilled") setIncidents(incidentsRes.value || []);
+      if (candidatesRes.status === "fulfilled") setCandidates(candidatesRes.value || []);
+      if (auditRes.status === "fulfilled") setAudit(auditRes.value);
+      const names = ["metrics", "alerts", "incidents", "candidates", "audit"];
+      const failed = results.filter((result) => result.status === "rejected").length;
+      setQueueErrors(Object.fromEntries(results.map((result, index) => [names[index], result.status === "rejected"])));
+      setError(failed === results.length
+        ? "The backend is unreachable. Start the API and refresh."
+        : failed > 0
+          ? "Some incident feeds could not be verified. Affected queues are marked unavailable."
+          : "");
+      setLoading(false);
+    });
+    return () => { cancelled = true; };
   }, []);
 
   const openAlerts = alerts.filter((alert) => ["INGESTED", "INVESTIGATING"].includes(alert.status));
@@ -77,7 +108,7 @@ export default function TriagePage() {
         subtitle="What needs a human now: alerts awaiting investigation, open incidents, and containment candidates that require named approval. Counts exclude evaluation-generated records."
         actions={
           <>
-            <button className="btn" onClick={load} disabled={refreshing}>
+            <button className="btn" onClick={() => { setRefreshing(true); void load(); }} disabled={refreshing}>
               <RefreshCw style={{ width: 11, height: 11, animation: refreshing ? "spin 0.6s linear infinite" : "none" }} />
               Refresh
             </button>
@@ -122,6 +153,8 @@ export default function TriagePage() {
           >
             {loading ? (
               <div className="empty">Loading candidate queue…</div>
+            ) : queueErrors.candidates ? (
+              <Empty title="Candidate queue unavailable">Could not verify this queue. Refresh or check API connectivity.</Empty>
             ) : candidates.length === 0 ? (
               <Empty title="No pending candidates">
                 Nothing in the uncertain band currently carries a reviewed severe technique.
@@ -173,6 +206,8 @@ export default function TriagePage() {
           <Panel title="Open incidents" meta={`${incidents.length} correlated`} flush>
             {loading ? (
               <div className="empty">Loading incidents…</div>
+            ) : queueErrors.incidents ? (
+              <Empty title="Incident feed unavailable">Could not verify this feed. Refresh or check API connectivity.</Empty>
             ) : incidents.length === 0 ? (
               <Empty title="No correlated incidents">
                 Alerts that share an entity inside the correlation window will appear here.
@@ -212,6 +247,8 @@ export default function TriagePage() {
           <Panel title="Alerts awaiting investigation" meta={`${openAlerts.length} open`} flush>
             {loading ? (
               <div className="empty">Loading alerts…</div>
+            ) : queueErrors.alerts ? (
+              <Empty title="Alert queue unavailable">Could not verify this queue. Refresh or check API connectivity.</Empty>
             ) : openAlerts.length === 0 ? (
               <Empty title="Queue is clear">
                 No ingested or investigating alerts remain.

@@ -19,6 +19,7 @@ ROLE_PERMISSIONS: Dict[str, FrozenSet[str]] = {
             "investigation:run",
             "feedback:claim",
             "action:simulate",
+            "incident:escalate",
             "candidate:list",
         }
     ),
@@ -28,6 +29,7 @@ ROLE_PERMISSIONS: Dict[str, FrozenSet[str]] = {
             "feedback:claim",
             "feedback:resolve",
             "action:simulate",
+            "incident:escalate",
             "policy:preview",
             "candidate:list",
             "candidate:approve",
@@ -41,6 +43,7 @@ ROLE_PERMISSIONS: Dict[str, FrozenSet[str]] = {
             "feedback:resolve",
             "action:simulate",
             "action:execute",
+            "incident:escalate",
             "policy:preview",
             "policy:apply",
             "scenario:create",
@@ -141,7 +144,9 @@ def get_actor(
             role = DEFAULT_ROLE
         default_name = "anonymous"
 
-    name = (x_actor or default_name).strip() or default_name
+    # X-Actor is untrusted when the role came from a credential. Until user
+    # sessions exist, bound credentials are recorded by their role identity.
+    name = default_name if bound_role in ROLE_PERMISSIONS else (x_actor or default_name).strip() or default_name
     return Actor(name=name, role=role)
 
 

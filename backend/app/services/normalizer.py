@@ -1,5 +1,6 @@
+import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any
 
 def normalize_alert(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -17,7 +18,7 @@ def normalize_alert(payload: Dict[str, Any]) -> Dict[str, Any]:
     target_asset = payload.get("target_asset") or payload.get("host") or payload.get("hostname") or "WORKSTATION-01"
     user = payload.get("user") or payload.get("username") or payload.get("account") or "system"
     description = payload.get("description") or payload.get("summary") or f"{alert_type} detected on {target_asset}"
-    timestamp = payload.get("timestamp") or datetime.utcnow().isoformat()
+    timestamp = payload.get("timestamp") or datetime.now(timezone.utc).isoformat()
 
     return {
         "alert_id": alert_id,
@@ -29,5 +30,5 @@ def normalize_alert(payload: Dict[str, Any]) -> Dict[str, Any]:
         "user": user,
         "description": description,
         "timestamp": timestamp,
-        "raw_payload": str(payload)
+        "raw_payload": json.dumps(payload, sort_keys=True, default=str)
     }

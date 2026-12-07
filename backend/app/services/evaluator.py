@@ -186,7 +186,7 @@ _EXPECTED_EVENTS = {
     "EVIDENCE_RECORDED",
     "CONFIDENCE_COMPUTED",
     "DECISION_FINALIZED",
-    "ACTION",  # either ACTION_SIMULATED or ACTION_DEFERRED
+    "ACTION",  # a recommendation or deferral; execution is separately gated
 }
 
 

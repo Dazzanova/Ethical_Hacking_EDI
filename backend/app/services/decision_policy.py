@@ -73,7 +73,7 @@ def get_action_for_classification(classification: str, alert: dict = None) -> st
     if classification == "MALICIOUS":
         target_asset = alert.get("target_asset", "Asset") if alert else "Asset"
         source_ip = alert.get("source_ip", "0.0.0.0") if alert else "0.0.0.0"
-        return f"SIMULATED CONTAINMENT — Host Isolation ({target_asset}) & IP Block ({source_ip})"
+        return f"CONTAINMENT RECOMMENDED — Host Isolation ({target_asset}) & IP Block ({source_ip}); use gated action workflow"
     elif classification == "UNCERTAIN":
         return "ESCALATE TO HUMAN ANALYST"
     else:  # BENIGN
@@ -101,8 +101,8 @@ def get_decision_reason(classification: str, confidence: float, evidence_list: l
     if classification == "MALICIOUS":
         return (
             f"High confidence score ({confidence:.2f} >= {policy.malicious_threshold}) supported by {verified_count} Verified "
-            f"and {corroborated_count} Corroborated evidence items. Automated simulated containment initiated. "
-            f"[SIMULATION MODE — NO REAL INFRASTRUCTURE MODIFIED]"
+            f"and {corroborated_count} Corroborated evidence items. Containment is recommended, "
+            f"but no adapter is dispatched until an authorized operator requests a gated simulation or execution."
         )
     elif classification == "UNCERTAIN":
         return (

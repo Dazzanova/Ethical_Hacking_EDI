@@ -7,6 +7,8 @@ from datetime import datetime
 
 class AlertIngest(BaseModel):
     alert_id: Optional[str] = None
+    id: Optional[str] = None
+    timestamp: Optional[str] = None
     type: Optional[str] = None
     alert_type: Optional[str] = None
     severity: Optional[str] = None

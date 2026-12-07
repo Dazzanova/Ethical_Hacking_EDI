@@ -251,7 +251,7 @@ class LogEntry(Base):
     id = Column(Integer, primary_key=True, index=True)
     user = Column(String, index=True, nullable=False)
     event = Column(String, nullable=False)
-    timestamp = Column(String, default=lambda: datetime.utcnow().isoformat())
+    timestamp = Column(String, default=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class ThreatIntelRecord(Base):

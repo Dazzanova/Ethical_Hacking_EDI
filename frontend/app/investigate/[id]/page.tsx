@@ -131,10 +131,14 @@ export default function IncidentInvestigationPage() {
   const handleManualContainment = async () => {
     try {
       const res = await simulateContainment(alertId);
+      if (!res.authorized || res.status === "DENIED") {
+        setError(`Simulation denied: ${res.reason || "the action did not meet policy gates."}`);
+        return;
+      }
       setModalDetails({
         target_host: alert.target_asset,
         blocked_ip: alert.source_ip,
-        containment_type: "Host isolation & IP block",
+        containment_type: res.action || "ISOLATE_HOST",
         safety_banner: res.safety_banner,
       });
       setModalOpen(true);

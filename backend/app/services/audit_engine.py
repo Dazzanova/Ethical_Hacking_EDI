@@ -1,7 +1,7 @@
 import hashlib
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List
 
 GENESIS_HASH = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -27,7 +27,7 @@ def create_audit_entry(
     Does NOT store unrestricted private chain-of-thought, but structured metadata.
     """
     audit_id = f"AUD-{uuid.uuid4().hex[:8].upper()}"
-    timestamp = datetime.utcnow().isoformat()
+    timestamp = datetime.now(timezone.utc).isoformat()
     
     prev = previous_hash if previous_hash else GENESIS_HASH
     reasoning_json = json.dumps(reasoning_step, sort_keys=True)

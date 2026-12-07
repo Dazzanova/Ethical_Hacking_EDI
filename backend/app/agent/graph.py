@@ -6,7 +6,7 @@ from uuid import uuid4
 from langgraph.graph import StateGraph, START, END
 from langchain_anthropic import ChatAnthropic
 from langchain_openai import ChatOpenAI
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
 from app.schemas.schemas import Alert, EvidenceItem, Decision
@@ -18,13 +18,13 @@ from app.core.config import get_settings
 # ── System prompt ────────────────────────────────────────────────────────────────
 
 SYSTEM_PROMPT_TEMPLATE = """You are CAIRA, a SOC incident response agent. Investigate security alerts 
-using three tools: log_lookup, threat_intel_lookup, and asset_criticality_lookup.
+using three tools: log_lookup_tool, threat_intel_tool, and asset_criticality_tool.
 
 ## INVESTIGATION PROTOCOL (MANDATORY)
-1. Call log_lookup → check user activity
-2. Call threat_intel_lookup → check IP reputation  
-3. Call asset_criticality_lookup → check target value
-4. ONLY THEN submit_decision with your analysis
+1. Call log_lookup_tool → check user activity
+2. Call threat_intel_tool → check IP reputation
+3. Call asset_criticality_tool → check target value
+4. ONLY THEN call submit_decision_tool with your analysis
 
 ## REASONING FORMAT
 Before calling submit_decision, output your analysis in this structure:
@@ -34,8 +34,8 @@ Before calling submit_decision, output your analysis in this structure:
 - Alternative hypotheses considered
 
 ## CRITICAL RULES
-- NEVER submit a decision with fewer than 3 tool calls
-- NEVER skip any tool — all 3 are required
+- NEVER call submit_decision_tool until all three distinct investigation tools returned results
+- NEVER skip any tool — all three are required
 - If evidence conflicts, note it explicitly
 - Do NOT make up evidence. If a tool returns "no record found", note this honestly.
 - The LLM's self-reported confidence (llm_reported_confidence) must NOT be used for the 
@@ -199,7 +199,12 @@ def call_agent(state: AgentState) -> dict:
             tool_name = getattr(e, "source_tool", e.get("source_tool", "") if isinstance(e, dict) else "")
             tier = getattr(e, "trust_tier", e.get("trust_tier", "") if isinstance(e, dict) else "")
             strength = float(getattr(e, "raw_strength", e.get("raw_strength", 0.0) if isinstance(e, dict) else 0.0))
-            ev_lines.append(f"- {tool_name}: tier={tier}, strength={strength:.2f}")
+            content = getattr(e, "content", e.get("content", {}) if isinstance(e, dict) else {})
+            evidence_id = getattr(e, "evidence_id", e.get("evidence_id", "") if isinstance(e, dict) else "")
+            ev_lines.append(
+                f"- evidence_id={evidence_id}; tool={tool_name}; tier={tier}; "
+                f"strength={strength:.2f}; result={json.dumps(content, sort_keys=True, default=str)}"
+            )
         messages.append(HumanMessage(content="Evidence gathered so far:\n" + "\n".join(ev_lines)))
 
     messages.append(
@@ -223,167 +228,122 @@ def call_agent(state: AgentState) -> dict:
 # ── Node: Execute whatever tool the LLM called ─────────────────────────────────
 
 def execute_tool(state: AgentState) -> dict:
-    """Run the tool call the LLM made, update evidence_log or final_decision."""
-    messages = state.get("messages", [])
+    """Execute every requested tool and return matching protocol tool messages."""
+    messages = list(state.get("messages", []))
     if not messages:
         return {}
 
-    last_msg = messages[-1]
-    tool_calls = getattr(last_msg, "tool_calls", [])
+    tool_calls = getattr(messages[-1], "tool_calls", []) or []
     if not tool_calls:
         return {}
-
-    tool_call = tool_calls[0]
-    tool_name = tool_call["name"]
-    args = tool_call.get("args", {})
-
-    # Special case submit_decision_tool — enforce minimum tool calls before allowing decision
-    if tool_name == "submit_decision_tool":
-        current_count = state.get("tool_call_count", 0)
-        unique_tools = list(state.get("unique_tools_called", []))
-        if len(unique_tools) < 2:
-            # Track this tool call attempt so the LLM sees progress
-            if "submit_decision_tool" not in unique_tools:
-                unique_tools.append("submit_decision_tool")
-            # Reject premature decision — force more investigation
-            state_msgs = list(state.get("messages", []))
-            return {
-                "messages": state_msgs + [
-                    HumanMessage(content=f"[SYSTEM] REJECTED: You must call at least 2 different investigation tools (log_lookup, threat_intel, asset_criticality) before submitting a decision. You have only called: {', '.join(unique_tools)}. Continue investigating.")
-                ],
-                "unique_tools_called": unique_tools,
-                "tool_call_count": current_count + 1,
-                "step": "investigate",
-            }
-        
-        validated, violations = validate_decision(args)
-        verdict_val = validated["verdict"]
-        conf_val = float(validated["confidence"])
-        llm_conf_val = float(args.get("llm_reported_confidence", conf_val))
-        action_val = validated["action"]
-        cited_list = validated["cited_evidence"]
-
-        alert_obj = state.get("alert")
-        alert_id_val = getattr(alert_obj, "alert_id", alert_obj.get("alert_id", "") if isinstance(alert_obj, dict) else "")
-
-        dec = Decision(
-            alert_id=alert_id_val,
-            verdict=verdict_val,
-            confidence=conf_val,
-            llm_reported_confidence=llm_conf_val,
-            action=action_val,
-            cited_evidence=cited_list,
-        )
-
-        return {
-            "final_decision": dec,
-            "guardrail_violations": violations,
-            "step": "end",
-        }
 
     tools_map = {
         "log_lookup_tool": log_lookup_tool,
         "threat_intel_tool": threat_intel_tool,
         "asset_criticality_tool": asset_criticality_tool,
     }
+    required_tools = set(tools_map)
+    evidence_log = list(state.get("evidence_log", []))
+    unique_tools = list(state.get("unique_tools_called", []))
+    count = int(state.get("tool_call_count", 0))
+    tool_messages = []
+    final_decision = state.get("final_decision")
+    violations = []
 
-    if tool_name not in tools_map:
-        # Invalid tool name — reject and ask LLM to retry
-        state_msgs = list(state.get("messages", []))
-        return {
-            "messages": state_msgs + [
-                HumanMessage(content=f"[ERROR] Unknown tool '{tool_name}'. Available tools: log_lookup_tool, threat_intel_tool, asset_criticality_tool, submit_decision_tool. Retry with a valid tool.")
-            ],
-            "step": "investigate",
-        }
+    for tool_call in tool_calls:
+        name = tool_call.get("name", "")
+        args = tool_call.get("args", {})
+        call_id = tool_call.get("id") or f"call-{uuid4().hex}"
+        count += 1
 
-    # Validate tool arguments before execution
-    if tool_name == "log_lookup_tool" and "user" not in args:
-        state_msgs = list(state.get("messages", []))
-        return {
-            "messages": state_msgs + [
-                HumanMessage(content=f"[ERROR] log_lookup_tool requires 'user' argument. You provided: {args}. Retry with correct arguments.")
-            ],
-            "step": "investigate",
-        }
-    
-    if tool_name == "threat_intel_tool" and "ip" not in args:
-        state_msgs = list(state.get("messages", []))
-        return {
-            "messages": state_msgs + [
-                HumanMessage(content=f"[ERROR] threat_intel_tool requires 'ip' argument. You provided: {args}. Retry with correct arguments.")
-            ],
-            "step": "investigate",
-        }
-    
-    if tool_name == "asset_criticality_tool" and "user_or_asset" not in args:
-        state_msgs = list(state.get("messages", []))
-        return {
-            "messages": state_msgs + [
-                HumanMessage(content=f"[ERROR] asset_criticality_tool requires 'user_or_asset' argument. You provided: {args}. Retry with correct arguments.")
-            ],
-            "step": "investigate",
-        }
+        if count > 15:
+            payload = {"error": "Investigation tool-call budget exhausted; decision must use existing evidence."}
+            tool_messages.append(ToolMessage(content=json.dumps(payload), tool_call_id=call_id))
+            continue
 
-    func = tools_map[tool_name]
-    
-    # Retry logic: if tool call fails, retry up to 2 times
-    max_retries = 2
-    result = None
-    for attempt in range(max_retries):
-        try:
-            result = func.invoke(args)
-            break
-        except Exception as e:
-            if attempt == max_retries - 1:
-                # All retries failed — reject and ask LLM to retry
-                state_msgs = list(state.get("messages", []))
-                return {
-                    "messages": state_msgs + [
-                        HumanMessage(content=f"[ERROR] Tool {tool_name} failed after {max_retries} attempts: {str(e)}. Please retry with a different tool or submit your decision with available evidence.")
-                    ],
-                    "step": "investigate",
-                }
-            # Retry after brief pause (handled by langchain internally)
+        if name == "submit_decision_tool":
+            if not required_tools.issubset(set(unique_tools)):
+                missing = sorted(required_tools - set(unique_tools))
+                payload = {"error": "Decision rejected; all three investigation tools are required.", "missing_tools": missing}
+                tool_messages.append(ToolMessage(content=json.dumps(payload), tool_call_id=call_id))
+                continue
+            validated, violations = validate_decision(args)
+            alert_obj = state.get("alert")
+            alert_id_val = getattr(
+                alert_obj,
+                "alert_id",
+                alert_obj.get("alert_id", "") if isinstance(alert_obj, dict) else "",
+            )
+            final_decision = Decision(
+                alert_id=alert_id_val,
+                verdict=validated["verdict"],
+                confidence=float(validated["confidence"]),
+                llm_reported_confidence=float(args.get("llm_reported_confidence", validated["confidence"])),
+                action=validated["action"],
+                cited_evidence=validated["cited_evidence"],
+            )
+            tool_messages.append(ToolMessage(content=json.dumps({"accepted": True}), tool_call_id=call_id))
+            continue
 
-    content = (
-        result.get("content", {})
-        if isinstance(result.get("content"), dict)
-        else {"data": str(result.get("content", ""))}
-    )
-    # Preserve the provenance the tools emitted. Dropping these fields made the
-    # LLM path silently use default reliability/weights and diverge from the
-    # deterministic evidence model.
-    evidence_item = EvidenceItem(
-        source_tool=tool_name,
-        trust_tier=result.get("trust_tier", "corroborated"),
-        content=content,
-        raw_strength=float(result.get("raw_strength", 0.0)),
-        source_id=result.get("source_id") or content.get("source_id"),
-        independence_group=result.get("independence_group")
-        or content.get("independence_group"),
-        reliability=float(
-            result.get("reliability", content.get("reliability", 1.0)) or 1.0
-        ),
-        signal=result.get("signal") or content.get("signal"),
-        observed_at=result.get("observed_at") or content.get("observed_at"),
-    )
-    evidence_item.evidence_id = f"EV-{uuid4().hex[:6].upper()}"
+        func = tools_map.get(name)
+        required_arg = {
+            "log_lookup_tool": "user",
+            "threat_intel_tool": "ip",
+            "asset_criticality_tool": "user_or_asset",
+        }.get(name)
+        if func is None or not isinstance(args, dict):
+            payload = {"error": f"Unknown or invalid tool call: {name}"}
+            tool_messages.append(ToolMessage(content=json.dumps(payload), tool_call_id=call_id))
+            continue
+        if required_arg not in args:
+            payload = {"error": f"{name} requires argument {required_arg}"}
+            tool_messages.append(ToolMessage(content=json.dumps(payload), tool_call_id=call_id))
+            continue
 
-    existing_log = list(state.get("evidence_log", []))
-    existing_log.append(evidence_item)
-    new_count = state.get("tool_call_count", 0) + 1
-    
-    # Track unique tools called
-    existing_tools = list(state.get("unique_tools_called", []))
-    if tool_name not in existing_tools:
-        existing_tools.append(tool_name)
+        result = None
+        for attempt in range(2):
+            try:
+                result = func.invoke(args)
+                break
+            except Exception as exc:
+                if attempt == 1:
+                    result = {"error": f"{type(exc).__name__}: {exc}"}
 
-    return {
-        "evidence_log": existing_log,
-        "tool_call_count": new_count,
-        "unique_tools_called": existing_tools,
+        if not isinstance(result, dict) or "error" in result:
+            tool_messages.append(ToolMessage(content=json.dumps(result, default=str), tool_call_id=call_id))
+            continue
+
+        content = result.get("content") if isinstance(result.get("content"), dict) else {"data": str(result.get("content", ""))}
+        evidence_item = EvidenceItem(
+            source_tool=name,
+            trust_tier=result.get("trust_tier", "corroborated"),
+            content=content,
+            raw_strength=float(result.get("raw_strength", 0.0)),
+            source_id=result.get("source_id") or content.get("source_id"),
+            independence_group=result.get("independence_group") or content.get("independence_group"),
+            reliability=float(result.get("reliability", content.get("reliability", 1.0)) or 1.0),
+            signal=result.get("signal") or content.get("signal"),
+            observed_at=result.get("observed_at") or content.get("observed_at"),
+        )
+        evidence_item.evidence_id = f"EV-{uuid4().hex[:6].upper()}"
+        evidence_log.append(evidence_item)
+        if name not in unique_tools:
+            unique_tools.append(name)
+        tool_messages.append(
+            ToolMessage(content=json.dumps(result, sort_keys=True, default=str), tool_call_id=call_id)
+        )
+
+    update = {
+        "messages": messages + tool_messages,
+        "evidence_log": evidence_log,
+        "tool_call_count": count,
+        "unique_tools_called": unique_tools,
     }
+    if final_decision is not None:
+        update.update({"final_decision": final_decision, "guardrail_violations": violations, "step": "end"})
+    else:
+        update["step"] = "investigate"
+    return update
 
 
 # ── Routing Logic & Graph Compilation ──────────────────────────────────────────
@@ -401,9 +361,9 @@ def route_after_agent(state: AgentState) -> str:
 
 def route_after_execute(state: AgentState) -> str:
     if state.get("final_decision") is not None or state.get("step") == "end":
-        # Hard enforcement: require at least 2 unique tools called before allowing decision
+        # Hard enforcement: require all three distinct investigation tools.
         unique_tools = state.get("unique_tools_called", [])
-        if len(unique_tools) >= 2:
+        if len(set(unique_tools)) >= 3:
             return END
         else:
             # Force another iteration — LLM must call more tools
@@ -525,8 +485,8 @@ def run_agent_investigation(db, alert_id_str: str):
         "step": "investigate",
     }
 
-    # Hard limit: 10 tool calls max (was 15, too generous for smaller models)
-    result = compiled_graph.invoke(initial_state, config={"recursion_limit": 20})
+    # Bound LLM/tool loops while allowing all three lookups and a decision retry.
+    result = compiled_graph.invoke(initial_state, config={"recursion_limit": 40})
 
     evidence_log = result.get("evidence_log", [])
     raw_decision = result.get("final_decision")
@@ -534,8 +494,8 @@ def run_agent_investigation(db, alert_id_str: str):
     # Force decision if LLM failed to submit one (timeout or loop detected)
     if not raw_decision:
         raw_decision = force_decision(alert_id_str, evidence_log)
-    elif len(evidence_log) < 2:
-        # LLM submitted too early — regenerate with better reasoning
+    elif len({item.source_tool for item in evidence_log}) < 3:
+        # LLM submitted too early — regenerate from evidence already collected
         raw_decision = force_decision(alert_id_str, evidence_log, force_recalc=True)
 
     # CRITICAL: Override the LLM's self-reported confidence with the computed trust formula

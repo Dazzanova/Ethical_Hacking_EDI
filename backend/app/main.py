@@ -17,7 +17,7 @@ from app.services.observability import configure_logging
 
 logger = logging.getLogger(__name__)
 
-SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
 API_KEY_ENV = "CAIRA_API_KEY"
 
 
@@ -58,8 +58,11 @@ def _safety_guard() -> str:
 async def lifespan(app: FastAPI):
     """Create schema for local development, or require migrations in production."""
     configure_logging()
-    for warning in production_checks()["warnings"]:
+    config_checks = production_checks()
+    for warning in config_checks["warnings"]:
         logger.warning(warning, extra={"event": "startup_config_warning"})
+    if config_checks.get("errors"):
+        raise RuntimeError("Unsafe production configuration: " + "; ".join(config_checks["errors"]))
 
     if _auto_create_schema():
         Base.metadata.create_all(bind=engine)
@@ -130,32 +133,37 @@ app.add_middleware(
 
 @app.middleware("http")
 async def enforce_api_key(request: Request, call_next):
-    """Authenticate mutating requests and bind their role.
+    """Authenticate operational API traffic and bind roles to credentials.
 
-    With ``CAIRA_ROLE_KEYS`` configured, the presented key determines the role
-    and ``X-Role`` is ignored. Otherwise the shared ``CAIRA_API_KEY`` is checked
-    and roles remain a development header fallback.
+    Health/readiness and framework docs remain public. In production, only
+    credential-bound roles are accepted; request headers never grant privilege.
     """
+    if not request.url.path.startswith("/api/"):
+        return await call_next(request)
+
     provided = request.headers.get("X-API-Key", "")
-    mutating = request.method not in SAFE_METHODS
+    production = os.getenv("CAIRA_ENV", "development").lower() == "production"
+    if production and not role_binding_enabled():
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Production API requires CAIRA_ROLE_KEYS"},
+        )
 
     if role_binding_enabled():
         role = resolve_role_for_key(provided)
-        if mutating and role is None:
+        if role is None:
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Invalid or missing API key"},
             )
-        if role is not None:
-            request.state.role = role
+        request.state.role = role
     else:
         configured_key = os.getenv(API_KEY_ENV)
-        if mutating and configured_key:
-            if not secrets.compare_digest(provided, configured_key):
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": "Invalid or missing API key"},
-                )
+        if configured_key and not secrets.compare_digest(provided, configured_key):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Invalid or missing API key"},
+            )
     return await call_next(request)
 
 

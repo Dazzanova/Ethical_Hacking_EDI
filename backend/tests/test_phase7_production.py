@@ -88,15 +88,15 @@ def test_auto_create_is_gated_in_production(monkeypatch):
     assert _auto_create_schema() is True
 
 
-def test_production_checks_warn_on_unsafe_config(monkeypatch):
+def test_production_checks_fail_closed_on_unsafe_config(monkeypatch):
     monkeypatch.setenv("CAIRA_ENV", "production")
     monkeypatch.setenv("DATABASE_URL", "sqlite:///./caira.db")
     monkeypatch.delenv("CAIRA_API_KEY", raising=False)
     monkeypatch.delenv("CAIRA_ROLE_KEYS", raising=False)
     result = production_checks()
     assert result["ok"] is False
-    assert any("SQLite" in warning for warning in result["warnings"])
-    assert any("unauthenticated" in warning for warning in result["warnings"])
+    assert any("SQLite" in error for error in result["errors"])
+    assert any("CAIRA_ROLE_KEYS" in error for error in result["errors"])
 
 
 def test_telemetry_records_success_and_failure():

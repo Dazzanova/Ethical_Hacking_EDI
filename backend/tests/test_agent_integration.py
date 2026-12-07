@@ -1,6 +1,6 @@
 import pytest
 from unittest.mock import MagicMock, patch
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from app.database import Base, engine, SessionLocal
 from app.models.domain import AlertRecord, LogEntry, ThreatIntelRecord, AssetRecord
 from app.agent.graph import compiled_graph, run_agent_investigation
@@ -61,8 +61,17 @@ def test_agent_graph_integration_and_confidence_override(setup_db):
             "id": "call_2"
         }]
     )
-    # Turn 3: Submit decision with deliberately high self-reported confidence (0.99)
+    # Turn 3: Resolve asset criticality before submitting a decision.
     msg3 = AIMessage(
+        content="",
+        tool_calls=[{
+            "name": "asset_criticality_tool",
+            "args": {"user_or_asset": "admin_user"},
+            "id": "call_3"
+        }]
+    )
+    # Turn 4: Submit decision with deliberately high self-reported confidence (0.99)
+    msg4 = AIMessage(
         content="",
         tool_calls=[{
             "name": "submit_decision_tool",
@@ -74,17 +83,19 @@ def test_agent_graph_integration_and_confidence_override(setup_db):
                 "cited_evidence": "log_lookup_tool,threat_intel_tool",
                 "reasoning": "High confidence self-report from LLM"
             },
-            "id": "call_3"
+            "id": "call_4"
         }]
     )
 
-    mock_llm_responses = [msg1, msg2, msg3]
+    mock_llm_responses = [msg1, msg2, msg3, msg4]
 
     class MockBoundLLM:
         def __init__(self):
             self.call_count = 0
+            self.inputs = []
 
         def invoke(self, messages):
+            self.inputs.append(messages)
             idx = min(self.call_count, len(mock_llm_responses) - 1)
             response = mock_llm_responses[idx]
             self.call_count += 1
@@ -99,11 +110,13 @@ def test_agent_graph_integration_and_confidence_override(setup_db):
         # 1. Assert graph completed
         assert decision is not None
 
-        # 2. Assert evidence_log has the expected 2 entries gathered from tools
-        assert len(evidence_log) == 2
+        # Every required lookup is executed and its actual result is returned to the model.
+        assert len(evidence_log) == 3
         tool_names = [e.source_tool for e in evidence_log]
-        assert "log_lookup_tool" in tool_names
-        assert "threat_intel_tool" in tool_names
+        assert {"log_lookup_tool", "threat_intel_tool", "asset_criticality_tool"} == set(tool_names)
+        assert any(isinstance(message, ToolMessage) for message in mock_bound.inputs[1])
+        result_message = next(message for message in mock_bound.inputs[1] if isinstance(message, ToolMessage))
+        assert "failed_auth" in result_message.content
 
         # 3. Assert final decision confidence comes from compute_confidence()
         # and is DIFFERENT from the mocked LLM self-reported 0.99

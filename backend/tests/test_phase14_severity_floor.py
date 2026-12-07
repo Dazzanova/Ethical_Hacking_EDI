@@ -9,7 +9,9 @@ import pytest
 
 from app.services.confidence_policy import get_policy
 from app.services.decision import resolve_action_for_classification
-from app.services.decision_policy import apply_severity_floor
+from app.services.decision_policy import apply_severity_floor, techniques_from_payload
+from app.services.normalizer import normalize_alert
+from app.schemas.schemas import AlertIngest
 from app.services.evaluator import run_evaluation_harness
 from app.services.external_dataset import DATA_DIR, build_external_scenarios
 from app.services.scenario_generator import persist_scenarios
@@ -21,6 +23,14 @@ def test_policy_declares_high_severity_techniques():
     assert policy.is_high_severity(["lsass_memory_dump"])
     assert not policy.is_high_severity(["failed_auth"])
     assert not policy.is_high_severity([])
+
+
+def test_ingested_raw_payload_preserves_json_technique_metadata():
+    normalized = normalize_alert(
+        {"alert_id": "ALT-TECHNIQUE", "high_severity_techniques": ["lsass_memory_dump"]}
+    )
+    assert techniques_from_payload(normalized["raw_payload"]) == ["lsass_memory_dump"]
+    assert normalize_alert(AlertIngest.model_validate({"id": "ALT-SAMPLE"}).model_dump())["alert_id"] == "ALT-SAMPLE"
 
 
 def test_floor_only_upgrades_benign():

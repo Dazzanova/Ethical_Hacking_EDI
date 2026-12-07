@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { IBM_Plex_Sans, IBM_Plex_Mono } from "next/font/google";
 import Sidebar from "@/components/Sidebar";
 import Topbar from "@/components/Topbar";
+import SessionGate from "@/components/SessionGate";
 import "./globals.css";
 
 const sans = IBM_Plex_Sans({
@@ -69,13 +70,15 @@ export default function RootLayout({
         />
       </head>
       <body suppressHydrationWarning>
-        <div className="app-shell">
-          <Sidebar />
-          <div className="main-column">
-            <Topbar />
-            <main className="main-content">{children}</main>
+        <SessionGate>
+          <div className="app-shell">
+            <Sidebar />
+            <div className="main-column">
+              <Topbar />
+              <main className="main-content">{children}</main>
+            </div>
           </div>
-        </div>
+        </SessionGate>
       </body>
     </html>
   );
