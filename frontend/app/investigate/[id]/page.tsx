@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useParams } from "next/navigation";
 import { AlertTriangle, CheckCircle2, Lock, Play, ShieldCheck } from "lucide-react";
 import {
@@ -45,12 +46,14 @@ export default function IncidentInvestigationPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [modalDetails, setModalDetails] = useState<any>(null);
   const [error, setError] = useState("");
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "missing">("loading");
 
   const loadAlertAndEvidence = async () => {
     if (!alertId) return;
     try {
       const data = await fetchAlertDetail(alertId);
       setAlert(data);
+      setLoadState("ready");
       const ev = await fetchEvidence(alertId);
       setEvidenceList(ev || []);
       const audit = await fetchIncidentAudit(alertId);
@@ -72,6 +75,7 @@ export default function IncidentInvestigationPage() {
         const data = await fetchAlertDetail(alertId);
         if (cancelled) return;
         setAlert(data);
+        setLoadState("ready");
         const ev = await fetchEvidence(alertId);
         if (cancelled) return;
         setEvidenceList(ev || []);
@@ -84,6 +88,7 @@ export default function IncidentInvestigationPage() {
         setPersistedDecision(match);
       } catch (err) {
         console.error("Error loading alert/evidence:", err);
+        if (!cancelled) setLoadState("missing");
       }
     })();
 
@@ -149,6 +154,19 @@ export default function IncidentInvestigationPage() {
   };
 
   if (!alert) {
+    if (loadState === "missing") {
+      return (
+        <div className="empty" style={{ gap: 8 }}>
+          <strong>Alert not found</strong>
+          No operational alert matches <span className="mono">{alertId}</span>. It may have been removed or the id is mistyped.
+          <div style={{ marginTop: 10 }}>
+            <Link href="/alerts" className="btn" style={{ textDecoration: "none" }}>
+              Back to alert queue
+            </Link>
+          </div>
+        </div>
+      );
+    }
     return <div className="empty">Loading incident telemetry for {alertId}…</div>;
   }
 
@@ -170,6 +188,7 @@ export default function IncidentInvestigationPage() {
         });
 
   const hasPersistedEvidence = evidenceList.length > 0 || auditEvents.length > 0;
+  const pipelineDone = Boolean(investigationData) || hasPersistedEvidence;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 1240 }}>
@@ -218,11 +237,11 @@ export default function IncidentInvestigationPage() {
         </div>
       </Panel>
 
-      <Panel title="Investigation pipeline" meta={isRunning ? "running" : investigationData || hasPersistedEvidence ? "complete" : "not started"}>
+      <Panel title="Investigation pipeline" meta={isRunning ? "running" : pipelineDone ? "complete" : "not started"}>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(10, minmax(0, 1fr))", gap: 4 }}>
           {PIPELINE_STEPS.map((step, index) => {
-            const isDone = activeStepIndex >= index || Boolean(investigationData) || hasPersistedEvidence;
-            const isActive = activeStepIndex === index && isRunning;
+            const isDone = pipelineDone || (isRunning && activeStepIndex > index);
+            const isActive = isRunning && activeStepIndex === index;
             return (
               <div
                 key={step}

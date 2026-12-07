@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { RefreshCw, Clock, BookOpen } from "lucide-react";
+import { fetchActionAdapters } from "@/lib/api";
 
 const TITLES: Record<string, string> = {
   "/": "Triage",
@@ -32,6 +33,22 @@ export default function Topbar() {
   const pathname = usePathname();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [timeStr, setTimeStr] = useState<string>("");
+  const [actionMode, setActionMode] = useState<"simulation" | "real" | "unknown">("unknown");
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchActionAdapters()
+      .then((data) => {
+        if (cancelled) return;
+        setActionMode(data?.real_actions_enabled ? "real" : "simulation");
+      })
+      .catch(() => {
+        if (!cancelled) setActionMode("unknown");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const updateTime = () => {
@@ -106,8 +123,17 @@ export default function Topbar() {
           Method
         </Link>
 
-        <span className="badge badge-warn" title="Containment is simulated unless an admin enables real actions">
-          SIMULATION
+        <span
+          className={`badge badge-${actionMode === "real" ? "danger" : actionMode === "simulation" ? "warn" : "neutral"}`}
+          title={
+            actionMode === "real"
+              ? "Real containment adapters are enabled; actions remain role- and approval-gated"
+              : actionMode === "simulation"
+                ? "Containment is simulated unless an admin enables real actions"
+                : "Action adapter posture unavailable"
+          }
+        >
+          {actionMode === "real" ? "REAL ACTIONS" : actionMode === "simulation" ? "SIMULATION" : "ADAPTER —"}
         </span>
 
         <button
