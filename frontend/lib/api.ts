@@ -1,10 +1,24 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/backend";
 
 async function apiFetch(url: string, init?: RequestInit) {
+  const method = (init?.method || "GET").toUpperCase();
+  const headers = new Headers(init?.headers || {});
+  if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+    const sessionResponse = await fetch("/api/session", { cache: "no-store" });
+    if (!sessionResponse.ok) {
+      window.location.assign(new URL("/api/auth/login", window.location.origin));
+      throw new Error("Session expired; redirecting to organization sign-in");
+    }
+    const session = await sessionResponse.json();
+    if (typeof session.csrfToken !== "string") throw new Error("CSRF token is unavailable");
+    headers.set("X-CSRF-Token", session.csrfToken);
+  }
   const res = await fetch(url, {
     ...init,
-    headers: { ...(init?.headers || {}) },
+    headers,
+    credentials: "same-origin",
   });
+  if (res.status === 401) window.location.assign(new URL("/api/auth/login", window.location.origin));
   if (!res.ok) {
     let detail = "";
     try {
@@ -49,11 +63,26 @@ export async function ingestAlert(payload: any) {
 }
 
 export async function runInvestigation(alertId: string, scoringMethod: string = "WEIGHTED_TRUST") {
-  const res = await apiFetch(`${API_BASE}/incidents/${alertId}/investigate`, {
+  const res = await apiFetch(`${API_BASE}/incidents/${encodeURIComponent(alertId)}/investigate`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
     body: JSON.stringify({ scoring_method: scoringMethod }),
   });
+  return res.json();
+}
+
+export async function fetchInvestigationJob(jobId: string) {
+  const res = await apiFetch(`${API_BASE}/investigation-jobs/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+  return res.json();
+}
+
+export async function fetchLatestInvestigation(alertId: string) {
+  const res = await apiFetch(`${API_BASE}/incidents/${encodeURIComponent(alertId)}/investigations/latest`, { cache: "no-store" });
+  return res.json();
+}
+
+export async function cancelInvestigation(jobId: string) {
+  const res = await apiFetch(`${API_BASE}/investigation-jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
   return res.json();
 }
 
@@ -215,18 +244,18 @@ export async function fetchTier2Queue() {
   return res.json();
 }
 
-export async function claimTier2Alert(alertId: string, analyst: string) {
+export async function claimTier2Alert(alertId: string) {
   const res = await apiFetch(`${API_BASE}/tier2/${encodeURIComponent(alertId)}/claim`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ analyst }),
+    body: JSON.stringify({}),
   });
   return res.json();
 }
 
 export async function resolveTier2Alert(
   alertId: string,
-  payload: { analyst: string; verdict: string; rationale: string },
+  payload: { verdict: string; rationale: string },
 ) {
   const res = await apiFetch(`${API_BASE}/tier2/${encodeURIComponent(alertId)}/resolve`, {
     method: "POST",
@@ -258,6 +287,24 @@ export async function activatePolicyVersion(version: string) {
     `${API_BASE}/evaluation/policy/versions/${encodeURIComponent(version)}/activate`,
     { method: "POST" },
   );
+  return res.json();
+}
+
+export async function updateOperatorAuthorization(payload: { operator_id: string; role?: "analyst" | "tier2" | "admin"; active?: boolean }) {
+  const res = await apiFetch(`${API_BASE}/admin/operators/authorization`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
+export async function revokeOperatorSessions(operatorId: string) {
+  const res = await apiFetch(`${API_BASE}/admin/operators/sessions/revoke`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ operator_id: operatorId }),
+  });
   return res.json();
 }
 

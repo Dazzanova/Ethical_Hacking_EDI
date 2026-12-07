@@ -155,6 +155,8 @@ def test_role_permission_matrix():
 
 
 def test_api_enforces_roles_and_stamps_actor(test_db, monkeypatch):
+    monkeypatch.setenv("CAIRA_ROLE_KEYS", "admin=phase6-admin,analyst=phase6-analyst,tier2=phase6-tier2")
+    monkeypatch.delenv("CAIRA_API_KEY", raising=False)
     def override_get_db():
         return test_db
 
@@ -167,7 +169,7 @@ def test_api_enforces_roles_and_stamps_actor(test_db, monkeypatch):
         simulated = client.post(
             "/api/incidents/ALT-RBAC-1/actions/simulate",
             json={"action": "ISOLATE_HOST", "idempotency_key": "rbac-sim"},
-            headers={"X-Actor": "analyst@example.com", "X-Role": "analyst"},
+            headers={"X-API-Key": "phase6-analyst", "X-Role": "admin"},
         )
         assert simulated.status_code == 200
         assert simulated.json()["status"] == "SIMULATED"
@@ -175,7 +177,7 @@ def test_api_enforces_roles_and_stamps_actor(test_db, monkeypatch):
         denied = client.post(
             "/api/incidents/ALT-RBAC-1/actions/execute",
             json={"action": "MONITOR", "idempotency_key": "rbac-exec-denied"},
-            headers={"X-Actor": "analyst@example.com", "X-Role": "analyst"},
+            headers={"X-API-Key": "phase6-analyst", "X-Role": "admin"},
         )
         assert denied.status_code == 403
 
@@ -184,7 +186,7 @@ def test_api_enforces_roles_and_stamps_actor(test_db, monkeypatch):
         allowed = client.post(
             "/api/incidents/ALT-RBAC-1/actions/execute",
             json={"action": "MONITOR", "idempotency_key": "rbac-exec-ok"},
-            headers={"X-Actor": "root@example.com", "X-Role": "admin"},
+            headers={"X-API-Key": "phase6-admin", "X-Role": "analyst"},
         )
         assert allowed.status_code == 200
         assert allowed.json()["status"] == "DRY_RUN"
@@ -192,12 +194,12 @@ def test_api_enforces_roles_and_stamps_actor(test_db, monkeypatch):
         # Scenario creation is admin-only.
         forbidden = client.post(
             "/api/scenarios/generate?count=1",
-            headers={"X-Role": "tier2"},
+            headers={"X-API-Key": "phase6-tier2", "X-Role": "admin"},
         )
         assert forbidden.status_code == 403
         ok = client.post(
             "/api/scenarios/generate?count=1",
-            headers={"X-Actor": "root@example.com", "X-Role": "admin"},
+            headers={"X-API-Key": "phase6-admin", "X-Actor": "forged-alias", "X-Role": "analyst"},
         )
         assert ok.status_code == 201
         assert ok.json()["actor"]["role"] == "admin"

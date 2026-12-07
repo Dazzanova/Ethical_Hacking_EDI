@@ -60,8 +60,10 @@ reads are capped, and only 5xx or connection failures are retried.
 | `DATABASE_URL` | Database connection | config.yaml / local SQLite |
 | `CAIRA_ENV` | `development` or `production` | `development` |
 | `CAIRA_AUTO_CREATE_SCHEMA` | Override create_all gating | unset |
-| `CAIRA_API_KEY` | Require `X-API-Key` on mutations | unset |
-| `CAIRA_ROLE_KEYS` | `role=key` map; binds roles to credentials | unset |
+| `CAIRA_API_KEY` | Optional shared service credential (legacy) | unset |
+| `CAIRA_ROLE_KEYS` | `role=key` map for service-to-service identities | unset |
+| `CAIRA_OPERATOR_ASSERTION_SECRET` | Shared BFF/backend HMAC key; minimum 32 bytes | unset |
+| `CAIRA_OPERATOR_ASSERTION_ISSUER` / `_AUDIENCE` | Bind internal operator assertions to the BFF/API | `caira-web-bff` / `caira-api` |
 | `CAIRA_ALLOWED_ORIGINS` | CORS allowlist | localhost:3000 |
 | `CAIRA_ALLOW_REAL_ACTIONS` | Enable real containment | `false` |
 | `CAIRA_ACTION_ADAPTER` | `dry_run` or `webhook` | `dry_run` |
@@ -78,32 +80,13 @@ current tracked files contain placeholders only.
 
 ## Authentication and authorization
 
-Authorization is enforced on every privileged endpoint through role
-permissions. When authentication is configured, all `/api/*` requests—including
-sensitive reads—require credentials; `/health`, `/ready`, and framework docs are
-outside that API gate. Production startup fails closed unless credential-bound
-`CAIRA_ROLE_KEYS` are configured. Authentication of the role depends on environment:
+Authentication middleware protects all `/api/*` routes, including sensitive reads; `/health`, `/ready`, and framework docs remain outside that API gate. Production startup fails closed unless either a valid operator-assertion secret or service role keys are configured. The supported browser identity is OIDC Authorization Code + PKCE through the Next.js BFF; see `docs/oidc-operator-authentication.md` for full setup and threat-model details.
 
-- **Bound roles (required, production):** set
-  `CAIRA_ROLE_KEYS="admin=<key>,tier2=<key>,analyst=<key>"`. Every `/api/*`
-  request must present one of those keys in `X-API-Key`; the matching role is
-  attached to the request. `X-Role` is ignored, so a key cannot claim a role it
-  was not issued. The backend refuses production startup without this setting.
-- **Shared key (development):** with only `CAIRA_API_KEY` set, any holder can
-  authenticate and `X-Role` selects the role. This is convenient locally but
-  should not be used where containment is enabled.
-- **No key:** mutating endpoints are unauthenticated. Production startup logs a
-  warning.
+- **Human operators:** the BFF validates OIDC issuer, audience, ID-token signature, state, nonce, and expiry. It maps trusted claims to an allowlisted role and issues a short-lived signed session cookie. Mutating proxy requests require same-origin and CSRF validation. FastAPI accepts only a short-lived signed assertion from the BFF and never trusts caller-supplied actor/role headers.
+- **Service identities:** `CAIRA_ROLE_KEYS="admin=<key>,tier2=<key>,analyst=<key>"` remains available for trusted service-to-service clients. These actors are attributed as `service:<role>` and cannot approve human containment candidates.
+- **Local development:** without configured keys, API calls receive analyst-only local identity. `X-Actor` and `X-Role` are ignored; there is no header-based privilege escalation.
 
-Role keys take precedence over `CAIRA_API_KEY` when both are set. Keys are
-compared in constant time and never logged or stored. The Next.js UI uses a same-origin server-side API proxy. In production, the
-proxy and session endpoint fail closed unless `CAIRA_UI_ACCESS_TOKEN` is set.
-Successful sign-in stores it in an HTTP-only, `SameSite=Strict` cookie; the
-proxy checks it before forwarding requests. The UI token is a shared access
-gate, not per-user identity. The proxy's `CAIRA_FRONTEND_API_KEY` is runtime-only
-and must never be supplied through a `NEXT_PUBLIC_*` variable or Docker build
-argument. Use a least-privilege role key for the proxy. Multi-user deployments
-should add OIDC/session identity rather than sharing credentials.
+The BFF's OIDC client secret, session signing secret, and assertion signing secret are runtime-only and must never be passed as `NEXT_PUBLIC_*` variables or Docker build arguments. Generate independent 32+ byte random session and assertion secrets and share the assertion secret only between the BFF and backend. OIDC sessions expire after 30 minutes. Logout clears the browser cookie; because sessions are stateless, a stolen cookie is not revoked immediately and remains valid only until expiry.
 
 **Encryption at rest** is delegated to the database and volume layer: use
 PostgreSQL with storage encryption (or a managed service with encryption
@@ -142,9 +125,7 @@ expose PostgreSQL or uvicorn directly to the internet.
 5. **Audit is append-only and hash-chained.** Every investigation emits ordered
    events from ingestion through action, and the chain verifier must pass
    before completeness is claimed.
-6. **Roles are bound to credentials in production.** When `CAIRA_ROLE_KEYS` is
-   set, the role comes from the presented key and `X-Role` is ignored. The
-   shared-key + header mode is a development fallback only.
+6. **Identity is cryptographically bound.** Browser roles come from validated OIDC claims and signed BFF assertions; service roles come from role-bound API keys. `X-Actor` and `X-Role` never grant identity or privilege.
 
 ## Threat model
 
@@ -161,8 +142,8 @@ containment actions.
 | Adapter exfiltration / SSRF | HTTPS-only outside localhost, no redirects, no embedded credentials, capped response |
 | Adapter tampering | HMAC-SHA256 request signature and secret kept in environment |
 | Audit tampering | Append-only triggers, hash chain verification |
-| Privilege misuse | Roles (`analyst`, `tier2`, `admin`, `agent`) with per-action permissions; credential-bound role keys in production |
-| Role spoofing via `X-Role` | Header ignored whenever `CAIRA_ROLE_KEYS` binds the role to the API key |
+| Privilege misuse | OIDC claim allowlist, signed operator assertions, service role keys, per-action permissions, and independent candidate approval |
+| Role/actor spoofing via caller headers | Identity headers are ignored; the BFF signs verified OIDC identity and FastAPI verifies the assertion |
 | Data leakage | API-key gate, CORS allowlist, PII redaction, retention policy |
 
 Out of scope: host compromise, malicious database administrators, model
@@ -222,11 +203,11 @@ provider compromise, and supply-chain attacks on dependencies.
   labels and can overfit small feedback sets.
 - External evaluation uses four attack-only OTRF LSASS captures. Benign windows
   are quiet post-attack tails, and the telemetry projection is lossy; no attack
-  window was auto-contained without malicious intel, and malicious recall
-  remains 0. The endpoint-severity floor (option B) is implemented: a reviewed
-  high-severity technique can no longer be classified `BENIGN`, but this only
-  raises the window to `UNCERTAIN` escalation and does not change automatic
-  containment. In the neutral arm this removed 19 silent-`BENIGN` attack windows
+  window received a containment recommendation without malicious intel, and
+  malicious recall remains 0. The endpoint-severity floor (option B) is
+  implemented: a reviewed high-severity technique can no longer be classified
+  `BENIGN`, but this only raises the window to `UNCERTAIN` escalation and does
+  not change the containment-recommendation policy. In the neutral arm this removed 19 silent-`BENIGN` attack windows
   at the cost of raising escalations from 8 to 28 of 55. A human-approved
   containment candidate now provides an explicit override path, but it has not
   been exercised against live endpoint telemetry or a production EDR. Decision

@@ -22,6 +22,9 @@ REQUIRED_TABLES = {
     "action_executions",
     "analyst_feedback",
     "confidence_policy_versions",
+    "operator_identities",
+    "operator_sessions",
+    "consumed_operator_assertions",
 }
 
 
@@ -60,11 +63,16 @@ def production_checks() -> Dict[str, Any]:
         api_key = os.getenv("CAIRA_API_KEY", "").strip()
         if database_url.startswith("sqlite"):
             errors.append("SQLite is not supported for production; configure PostgreSQL.")
-        if not role_keys:
+        assertion_secret = os.getenv("CAIRA_OPERATOR_ASSERTION_SECRET", "")
+        session_registry_secret = os.getenv("CAIRA_SESSION_REGISTRY_SECRET", "")
+        trusted_issuer = os.getenv("CAIRA_TRUSTED_OIDC_ISSUER", "").strip()
+        if trusted_issuer and len(session_registry_secret.encode()) < 32:
+            errors.append("Configure a 32+ byte CAIRA_SESSION_REGISTRY_SECRET for the persistent OIDC session registry.")
+        if not role_keys and len(assertion_secret.encode()) < 32:
             errors.append(
-                "CAIRA_ROLE_KEYS is required in production; shared keys and caller-supplied roles are unsafe."
+                "Configure CAIRA_ROLE_KEYS for service credentials or a 32+ byte CAIRA_OPERATOR_ASSERTION_SECRET for trusted operator assertions."
             )
-        if not api_key and not role_keys:
+        if not api_key and not role_keys and len(assertion_secret.encode()) < 32:
             warnings.append("No API authentication is configured.")
         if os.getenv("CAIRA_ALLOW_REAL_ACTIONS", "false").lower() == "true":
             warnings.append("CAIRA_ALLOW_REAL_ACTIONS is enabled; real containment is live.")

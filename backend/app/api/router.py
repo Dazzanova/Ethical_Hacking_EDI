@@ -2,17 +2,16 @@ import csv
 import io
 import json
 import os
-import time
 import logging
 from typing import List, Optional, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.domain import (
     Alert, ToolCall, Evidence, Decision, AuditTrail, Scenario, Evaluation,
-    AssetRecord, Incident, ActionExecution,
+    AssetRecord, Incident, ActionExecution, OperatorIdentity,
 )
 from app.schemas.schemas import (
     AlertIngest, AlertResponse, ToolCallResponse, EvidenceResponse,
@@ -26,7 +25,7 @@ from app.services.confidence_engine import calculate_confidence
 from app.services.decision_engine import evaluate_decision
 from app.services.audit_engine import verify_audit_chain, create_audit_entry, GENESIS_HASH
 from app.services.audit_appender import append_audit_record
-from app.services.investigation_integrated import run_investigation_pipeline_integrated
+from app.services.investigation_jobs import create_job, request_cancel, serialize_job
 
 from app.services.evaluator import run_evaluation_harness
 from app.services.calibration import build_calibration_report
@@ -38,7 +37,12 @@ from app.services.feedback import (
     resolve_alert,
     tier2_queue,
 )
-from app.services.tools import log_lookup, threat_intel_lookup, asset_criticality_lookup
+from app.services.tools import log_lookup, asset_criticality_lookup
+from app.services.integrations.threat_intel_service import (
+    lookup_threat_intel,
+    threat_intel_health_snapshot,
+)
+from app.services.integrations.base import ThreatIntelStatus
 from app.services.containment.registry import (
     ADAPTER_NAMES,
     configured_adapter_name,
@@ -59,7 +63,8 @@ from app.services.containment_candidates import (
     serialize_candidate,
 )
 from app.services.identity import Actor, PermissionDenied, get_actor, require_permission
-from app.services.observability import investigation_span, metrics
+from app.services.operator_sessions import revoke_operator_sessions, update_operator
+from app.services.observability import metrics
 from app.services.policy_store import (
     activate_policy_version,
     active_policy_version,
@@ -84,6 +89,17 @@ def _authorize(actor: Actor, permission: str) -> None:
         require_permission(actor, permission)
     except PermissionDenied as exc:
         raise HTTPException(status_code=403, detail=str(exc))
+
+
+def _audit_operator_event(db: Session, alert_id: str, event_type: str, actor: Actor, details: dict) -> None:
+    append_audit_record(
+        db,
+        alert_id,
+        event_type,
+        json.dumps({**actor.as_dict(), **details}, sort_keys=True, default=str),
+        reasoning_step=f"{event_type.replace('_', ' ').lower()} recorded for authenticated operator.",
+    )
+    db.commit()
 
 # --- ALERTS ENDPOINTS ---
 @api_router.post("/alerts/ingest", response_model=AlertResponse, status_code=status.HTTP_201_CREATED)
@@ -172,7 +188,7 @@ def _approved_by(actor: Actor, requested: Optional[str]) -> Optional[str]:
         return None
     if actor.role not in {"tier2", "admin"}:
         raise HTTPException(status_code=403, detail="Only Tier-2 or admin may approve an action")
-    return actor.name
+    return actor.operator_id
 
 
 @api_router.get("/incidents")
@@ -209,12 +225,16 @@ def simulate_incident_action(
             idempotency_key=payload.idempotency_key,
             asset_criticality=_asset_criticality(db, alert),
             approved_by=_approved_by(actor, payload.approved_by),
+            initiated_by=actor.operator_id,
+            approved_by_role=actor.role if payload.approved_by else None,
+            executed_by=actor.operator_id,
+            executed_by_role=actor.role,
         )
         append_audit_record(
             db,
             alert_id_str,
             "ACTION_SIMULATION_REQUESTED",
-            json.dumps({"actor": actor.name, "role": actor.role, **result}, sort_keys=True, default=str),
+            json.dumps({**actor.as_dict(), **result}, sort_keys=True, default=str),
             reasoning_step="Gated action simulation evaluated and recorded.",
         )
         db.commit()
@@ -241,12 +261,16 @@ def execute_incident_action(
             idempotency_key=payload.idempotency_key,
             asset_criticality=_asset_criticality(db, alert),
             approved_by=_approved_by(actor, payload.approved_by),
+            initiated_by=actor.operator_id,
+            approved_by_role=actor.role if payload.approved_by else None,
+            executed_by=actor.operator_id,
+            executed_by_role=actor.role,
         )
         append_audit_record(
             db,
             alert_id_str,
             "ACTION_EXECUTION_REQUESTED",
-            json.dumps({"actor": actor.name, "role": actor.role, **result}, sort_keys=True, default=str),
+            json.dumps({**actor.as_dict(), **result}, sort_keys=True, default=str),
             reasoning_step="Gated action execution evaluated and recorded.",
         )
         db.commit()
@@ -304,6 +328,9 @@ def approve_containment_candidate(
             actor=actor.name,
             role=actor.role,
             idempotency_key=payload.idempotency_key,
+            operator_id=actor.operator_id,
+            identity_type=actor.identity_type,
+            require_initiator=True,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -326,6 +353,8 @@ def reject_containment_candidate(
             actor=actor.name,
             role=actor.role,
             note=payload.note,
+            operator_id=actor.operator_id,
+            identity_type=actor.identity_type,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -378,60 +407,99 @@ def get_action_executions(limit: int = 50, db: Session = Depends(get_db)):
     ]
 
 
-# --- INVESTIGATION PIPELINE ---
-@api_router.post("/incidents/{alert_id_str}/investigate")
-def investigate_incident(alert_id_str: str, req: InvestigationRequest = InvestigationRequest(), db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
-    """
-    Runs the step-by-step evidence-gated investigation pipeline for an incident.
-    """
+# --- DURABLE ASYNCHRONOUS INVESTIGATION JOBS ---
+@api_router.post("/incidents/{alert_id_str}/investigate", status_code=status.HTTP_202_ACCEPTED)
+def investigate_incident(
+    alert_id_str: str,
+    req: InvestigationRequest = InvestigationRequest(),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key", max_length=200),
+    db: Session = Depends(get_db),
+    actor: Actor = Depends(get_actor),
+):
+    """Queue an operational investigation and return without holding the request open."""
     _authorize(actor, "investigation:run")
-    start_time = time.time()
     try:
-        # Always use production path (test mode is test-only)
-        with investigation_span(alert_id_str) as span:
-            result = run_investigation_pipeline_integrated(
-                db, alert_id_str, scoring_method=req.scoring_method
-            )
-            elapsed = time.time() - start_time
-            span["confidence"] = result["confidence"]
-            span["classification"] = result["decision"].classification
-
-        # Log metrics for monitoring
-        logger.info(
-            "investigation complete",
-            extra={
-                "event": "investigation_complete",
-                "alert_id": alert_id_str,
-                "actor": actor.name,
-                "duration_ms": round(elapsed * 1000, 1),
-                "tools_called": len(result["evidence"]),
-                "confidence": result["confidence"],
-                "classification": result["decision"].classification,
-                "action": result["decision"].action,
-            },
+        job = create_job(
+            db,
+            alert_id_str,
+            req.scoring_method or "WEIGHTED_TRUST",
+            actor.operator_id,
+            idempotency_key,
+            requested_by_role=actor.role,
+            requested_by_name=actor.name,
+            requested_by_type=actor.identity_type,
         )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    logger.info(
+        "investigation job accepted",
+        extra={"event": "investigation_queued", "job_id": job.job_id, "alert_id": alert_id_str, "actor": actor.name, "operator_id": actor.operator_id, "role": actor.role},
+    )
+    return {
+        "status": job.status,
+        "job_id": job.job_id,
+        "alert_id": job.alert_id,
+        "status_url": f"/api/investigation-jobs/{job.job_id}",
+        "result_url": f"/api/investigation-jobs/{job.job_id}/result",
+    }
 
-        return {
-            "status": "SUCCESS",
-            "message": f"Investigation completed for {alert_id_str}.",
-            "alert_id": alert_id_str,
-            "confidence": result["confidence"],
-            "decision": {
-                "id": result["decision"].id,
-                "confidence": result["decision"].confidence,
-                "classification": result["decision"].classification,
-                "action": result["decision"].action,
-                "decision_reason": result["decision"].decision_reason
-            },
-            "evidence_count": len(result["evidence"]),
-            "audit_id": result["audit"].audit_id,
-            "elapsed_seconds": round(elapsed, 2)
-        }
-    except ValueError as ve:
-        raise HTTPException(status_code=404, detail=str(ve))
-    except Exception as e:
-        logger.error(f"Investigation {alert_id_str} failed after {time.time() - start_time:.2f}s: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Investigation failed: {str(e)}")
+
+@api_router.get("/incidents/{alert_id_str}/investigations/latest")
+def latest_investigation(alert_id_str: str, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "investigation:run")
+    from app.models.domain import InvestigationJob
+
+    job = db.query(InvestigationJob).filter(
+        InvestigationJob.alert_id == alert_id_str
+    ).order_by(InvestigationJob.created_at.desc()).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="No investigation job found for alert")
+    return serialize_job(job)
+
+
+@api_router.get("/investigation-jobs/{job_id}")
+def get_investigation_job(job_id: str, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "investigation:run")
+    from app.models.domain import InvestigationJob
+
+    job = db.query(InvestigationJob).filter(InvestigationJob.job_id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Investigation job not found")
+    return serialize_job(job)
+
+
+@api_router.get("/investigation-jobs/{job_id}/result")
+def get_investigation_result(job_id: str, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "investigation:run")
+    from app.models.domain import InvestigationJob
+
+    job = db.query(InvestigationJob).filter(InvestigationJob.job_id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Investigation job not found")
+    if job.status not in ("SUCCEEDED", "FAILED", "CANCELLED"):
+        raise HTTPException(status_code=409, detail="Investigation has not reached a terminal state")
+    return {"job_id": job.job_id, "status": job.status, "result": json.loads(job.result) if job.result else None, "error": job.error}
+
+
+@api_router.post("/investigation-jobs/{job_id}/cancel")
+def cancel_investigation(job_id: str, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "investigation:run")
+    from app.models.domain import InvestigationJob
+
+    job = db.query(InvestigationJob).filter(InvestigationJob.job_id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Investigation job not found")
+    prior_status = job.status
+    prior_cancel = bool(job.cancel_requested)
+    updated = request_cancel(db, job)
+    if updated.status != prior_status or bool(updated.cancel_requested) != prior_cancel:
+        _audit_operator_event(db, updated.alert_id, "INVESTIGATION_CANCEL_REQUESTED", actor, {
+            "job_id": updated.job_id, "previous_status": prior_status,
+            "status": updated.status,
+        })
+    return serialize_job(updated)
 
 @api_router.post("/incidents/{alert_id_str}/simulate-containment")
 def simulate_containment(
@@ -454,12 +522,16 @@ def simulate_containment(
             idempotency_key=payload.idempotency_key,
             asset_criticality=_asset_criticality(db, alert),
             approved_by=_approved_by(actor, payload.approved_by),
+            initiated_by=actor.operator_id,
+            approved_by_role=actor.role if payload.approved_by else None,
+            executed_by=actor.operator_id,
+            executed_by_role=actor.role,
         )
         append_audit_record(
             db,
             alert_id_str,
             "ACTION_SIMULATION_REQUESTED",
-            json.dumps({"actor": actor.name, "role": actor.role, **result}, sort_keys=True, default=str),
+            json.dumps({**actor.as_dict(), **result}, sort_keys=True, default=str),
             reasoning_step="Gated action simulation evaluated and recorded.",
         )
         db.commit()
@@ -487,7 +559,7 @@ def escalate_incident(
             alert_id_str,
             "INCIDENT_ESCALATED",
             json.dumps(
-                {"actor": actor.name, "role": actor.role, "previous_status": previous_status},
+                {**actor.as_dict(), "previous_status": previous_status},
                 sort_keys=True,
             ),
             reasoning_step="Alert escalated for human Tier-2 review.",
@@ -535,16 +607,48 @@ def tool_log_lookup(user: str, db: Session = Depends(get_db)):
 
 @api_router.post("/tools/threat-intel")
 def tool_threat_intel(ip: str, db: Session = Depends(get_db)):
-    res = threat_intel_lookup(db, ip)
-    tier, weight, reason = assign_trust_tier("Threat Intelligence", "Signature Feed")
+    result = lookup_threat_intel(db, ip)
+    if result.evidence is None:
+        status_code = (
+            status.HTTP_504_GATEWAY_TIMEOUT
+            if result.status is ThreatIntelStatus.TIMEOUT
+            else status.HTTP_503_SERVICE_UNAVAILABLE
+        )
+        raise HTTPException(
+            status_code=status_code,
+            detail={
+                "status": result.status.value,
+                "provider": result.provider,
+                "query": result.query,
+                "error": result.error or "Threat-intel provider unavailable",
+                "retryable": result.retryable,
+            },
+        )
+    evidence = result.evidence
+    weight = {
+        "VERIFIED": 1.0,
+        "CORROBORATED": 0.6,
+        "UNTRUSTED": 0.2,
+    }.get(evidence.trust_tier.upper(), 0.2)
     return {
-        "tool_name": res.source_tool,
-        "content": res.content,
-        "evidence_score": res.raw_strength,
-        "trust_tier": tier,
+        "tool_name": evidence.source_tool,
+        "content": evidence.content,
+        "evidence_score": evidence.raw_strength,
+        "trust_tier": evidence.trust_tier.upper(),
         "trust_weight": weight,
-        "reason": reason
+        "reason": f"Threat intelligence from {result.provider} ({result.status.value}).",
+        "status": result.status.value,
+        "provider": result.provider,
+        "stale": result.stale,
     }
+
+
+@api_router.get("/integrations/threat-intel/health")
+def threat_intel_integration_health(
+    actor: Actor = Depends(get_actor),
+):
+    _authorize(actor, "investigation:run")
+    return threat_intel_health_snapshot()
 
 @api_router.post("/tools/asset-criticality")
 def tool_asset_criticality(user_or_asset: str, db: Session = Depends(get_db)):
@@ -714,7 +818,8 @@ def _feedback_dict(row) -> dict:
 
 
 @api_router.get("/tier2/queue")
-def get_tier2_queue(db: Session = Depends(get_db)):
+def get_tier2_queue(db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "feedback:resolve")
     return tier2_queue(db)
 
 
@@ -722,9 +827,10 @@ def get_tier2_queue(db: Session = Depends(get_db)):
 def claim_tier2_alert(alert_id: str, payload: FeedbackClaim, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
     _authorize(actor, "feedback:claim")
     try:
-        row = claim_alert(db, alert_id, actor.name)
+        row = claim_alert(db, alert_id, actor.operator_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    _audit_operator_event(db, alert_id, "FEEDBACK_CLAIMED", actor, {"feedback_id": row.feedback_id})
     return _feedback_dict(row)
 
 
@@ -733,26 +839,35 @@ def resolve_tier2_alert(alert_id: str, payload: FeedbackResolve, db: Session = D
     _authorize(actor, "feedback:resolve")
     try:
         row = resolve_alert(
-            db, alert_id, actor.name, payload.verdict, payload.rationale
+            db, alert_id, actor.operator_id, payload.verdict, payload.rationale
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    _audit_operator_event(db, alert_id, "FEEDBACK_RESOLVED", actor, {
+        "feedback_id": row.feedback_id, "verdict": row.verdict,
+        "rationale": row.rationale,
+    })
     return _feedback_dict(row)
 
 
 @api_router.get("/feedback")
-def get_feedback(db: Session = Depends(get_db)):
+def get_feedback(db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "feedback:resolve")
     return [_feedback_dict(row) for row in list_feedback(db)]
 
 
 @api_router.post("/feedback/recalibrate")
 def recalibrate_policy(apply: bool = False, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
     _authorize(actor, "policy:apply" if apply else "policy:preview")
-    return recalibrate(db, apply=apply, actor=actor.name)
+    result = recalibrate(db, apply=apply, actor=actor.operator_id)
+    if apply and result.get("applied"):
+        _audit_operator_event(db, "SYSTEM-POLICY", "POLICY_RECALIBRATED", actor, result)
+    return result
 
 
 @api_router.get("/evaluation/policy/versions")
-def get_policy_versions(db: Session = Depends(get_db)):
+def get_policy_versions(db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
+    _authorize(actor, "policy:preview")
     return {
         "active": active_policy_version(db),
         "versions": list_policy_versions(db),
@@ -763,7 +878,9 @@ def get_policy_versions(db: Session = Depends(get_db)):
 def activate_policy(version: str, db: Session = Depends(get_db), actor: Actor = Depends(get_actor)):
     _authorize(actor, "policy:apply")
     try:
-        return activate_policy_version(db, version, actor=actor.name)
+        result = activate_policy_version(db, version, actor=actor.operator_id)
+        _audit_operator_event(db, "SYSTEM-POLICY", "POLICY_VERSION_ACTIVATED", actor, {"version": version})
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
@@ -773,10 +890,9 @@ def reload_policy(db: Session = Depends(get_db), actor: Actor = Depends(get_acto
     """Re-install the persisted active policy (useful after a restart/import)."""
     _authorize(actor, "policy:apply")
     policy = load_active_policy(db)
-    return {
-        "loaded": policy is not None,
-        "active": active_policy_version(db),
-    }
+    result = {"loaded": policy is not None, "active": active_policy_version(db)}
+    _audit_operator_event(db, "SYSTEM-POLICY", "POLICY_RELOADED", actor, result)
+    return result
 
 
 # --- OPERATIONS / OBSERVABILITY ---
@@ -888,6 +1004,9 @@ def create_scenario(payload: Dict[str, Any], db: Session = Depends(get_db), acto
     db.add(sc)
     db.commit()
     db.refresh(sc)
+    _audit_operator_event(db, "SYSTEM-SCENARIO", "SCENARIO_CREATED", actor, {
+        "scenario_id": sc.scenario_id, "name": sc.name, "category": sc.category,
+    })
     return sc
 
 
@@ -911,6 +1030,10 @@ def generate_scenario_batch(
         ]
     else:
         manifest["persisted"] = []
+    if persist:
+        _audit_operator_event(db, "SYSTEM-SCENARIO", "SCENARIOS_GENERATED", actor, {
+            "seed": seed, "count": len(specs), "scenario_ids": [row["scenario_id"] for row in manifest["persisted"]],
+        })
     return manifest
 
 # --- DATABASE SCHEMA VISUALIZER ---
@@ -997,3 +1120,58 @@ def generate_report(report_type: str, db: Session = Depends(get_db)):
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@api_router.post("/admin/operators/authorization")
+def change_operator_authorization(
+    payload: Dict[str, Any],
+    db: Session = Depends(get_db),
+    actor: Actor = Depends(get_actor),
+):
+    """Change an operator role or deprovision/reactivate the account."""
+    if actor.role != "admin" or actor.identity_type != "operator":
+        raise HTTPException(status_code=403, detail="An authenticated admin operator is required")
+    operator_id = str(payload.get("operator_id", ""))
+    if not operator_id:
+        raise HTTPException(status_code=422, detail="operator_id is required")
+    role = payload.get("role")
+    active = payload.get("active")
+    if role is not None and not isinstance(role, str):
+        raise HTTPException(status_code=422, detail="role must be a string")
+    if active is not None and not isinstance(active, bool):
+        raise HTTPException(status_code=422, detail="active must be a boolean")
+    try:
+        result = update_operator(
+            db, operator_id=operator_id, updated_by=actor.operator_id,
+            role=role, active=active,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _audit_operator_event(db, "SYSTEM-IDENTITY", "OPERATOR_AUTHORIZATION_CHANGED", actor, {
+        **result, "target_operator_id": operator_id,
+    })
+    return result
+
+
+@api_router.post("/admin/operators/sessions/revoke")
+def revoke_operator_sessions_endpoint(
+    payload: Dict[str, Any],
+    db: Session = Depends(get_db),
+    actor: Actor = Depends(get_actor),
+):
+    """Immediately revoke every active session belonging to an operator."""
+    if actor.role != "admin" or actor.identity_type != "operator":
+        raise HTTPException(status_code=403, detail="An authenticated admin operator is required")
+    operator_id = str(payload.get("operator_id", ""))
+    if not operator_id:
+        raise HTTPException(status_code=422, detail="operator_id is required")
+    count = revoke_operator_sessions(
+        db, operator_id, revoked_by=actor.operator_id,
+        reason="administrative revocation",
+    )
+    _audit_operator_event(db, "SYSTEM-IDENTITY", "OPERATOR_SESSIONS_REVOKED", actor, {
+        "target_operator_id": operator_id, "revoked_count": count,
+    })
+    return {"operator_id": operator_id, "revoked_sessions": count}

@@ -13,6 +13,7 @@ import {
   simulateIncidentAction,
 } from "@/lib/api";
 import { Badge, Empty, PageHeader, Panel, formatTime, toneForSeverity } from "@/components/ui";
+import { useOperator } from "@/components/SessionGate";
 
 interface Incident {
   incident_id: string;
@@ -63,11 +64,15 @@ interface ContainmentCandidate {
   source_ip?: string;
   target_asset?: string;
   user?: string;
+  initiator_id?: string | null;
 }
 
 const ACTIONS = ["MONITOR", "ESCALATE", "BLOCK_IP", "ISOLATE_HOST", "DISABLE_USER"];
 
 export default function IncidentsPage() {
+  const operator = useOperator();
+  const canApprove = operator?.role === "tier2" || operator?.role === "admin";
+  const canExecute = operator?.role === "admin";
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [selected, setSelected] = useState<IncidentDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -280,20 +285,28 @@ export default function IncidentsPage() {
                   </div>
                 </div>
                 <div className="toolbar">
-                  <button
-                    className="btn btn-primary btn-sm"
-                    disabled={candidateBusy === candidate.candidate_id}
-                    onClick={() => approveCandidate(candidate.candidate_id)}
-                  >
-                    Approve
-                  </button>
-                  <button
-                    className="btn btn-danger btn-sm"
-                    disabled={candidateBusy === candidate.candidate_id}
-                    onClick={() => rejectCandidate(candidate.candidate_id)}
-                  >
-                    Reject
-                  </button>
+                  {canApprove && candidate.initiator_id !== operator?.id ? (
+                    <>
+                      <button
+                        className="btn btn-primary btn-sm"
+                        disabled={candidateBusy === candidate.candidate_id}
+                        onClick={() => approveCandidate(candidate.candidate_id)}
+                      >
+                        Approve
+                      </button>
+                      <button
+                        className="btn btn-danger btn-sm"
+                        disabled={candidateBusy === candidate.candidate_id}
+                        onClick={() => rejectCandidate(candidate.candidate_id)}
+                      >
+                        Reject
+                      </button>
+                    </>
+                  ) : (
+                    <span style={{ fontSize: 10, color: "var(--muted)" }}>
+                      {candidate.initiator_id === operator?.id ? "Independent operator required" : "Tier-2 approval required"}
+                    </span>
+                  )}
                 </div>
               </div>
             ))}
@@ -385,7 +398,7 @@ export default function IncidentsPage() {
                         <span className="mono" style={{ fontSize: 10.5, color: "var(--signal)" }}>{alertId}</span>
                         <div className="toolbar">
                           <button className="btn btn-sm" onClick={() => simulate(alertId)}>Simulate</button>
-                          {adapterInfo?.real_actions_enabled && (
+                          {canExecute && adapterInfo?.real_actions_enabled && (
                             <button className="btn btn-danger btn-sm" onClick={() => execute(alertId)}>Execute</button>
                           )}
                         </div>

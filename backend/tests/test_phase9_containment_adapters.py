@@ -191,6 +191,8 @@ def test_actions_endpoints_expose_adapter_and_executions(test_db, monkeypatch):
 
     monkeypatch.setenv("CAIRA_ALLOW_REAL_ACTIONS", "true")
     monkeypatch.setenv("CAIRA_ACTION_ADAPTER", "dry_run")
+    monkeypatch.setenv("CAIRA_ROLE_KEYS", "admin=phase9-admin")
+    monkeypatch.delenv("CAIRA_API_KEY", raising=False)
     app.dependency_overrides[get_db] = override_get_db
     client = TestClient(app)
     _alert(test_db, "ALT-ADP-API")
@@ -206,7 +208,7 @@ def test_actions_endpoints_expose_adapter_and_executions(test_db, monkeypatch):
     )
     test_db.commit()
     try:
-        adapters = client.get("/api/actions/adapters")
+        adapters = client.get("/api/actions/adapters", headers={"X-API-Key": "phase9-admin"})
         assert adapters.status_code == 200
         assert adapters.json()["configured"] == "dry_run"
         assert adapters.json()["real_actions_enabled"] is True
@@ -214,12 +216,12 @@ def test_actions_endpoints_expose_adapter_and_executions(test_db, monkeypatch):
         executed = client.post(
             "/api/incidents/ALT-ADP-API/actions/execute",
             json={"action": "BLOCK_IP", "idempotency_key": "adp-api-1"},
-            headers={"X-Role": "admin"},
+            headers={"X-API-Key": "phase9-admin", "X-Role": "analyst"},
         )
         assert executed.status_code == 200
         assert executed.json()["status"] == "DRY_RUN"
 
-        rows = client.get("/api/actions/executions").json()
+        rows = client.get("/api/actions/executions", headers={"X-API-Key": "phase9-admin"}).json()
         assert rows[0]["adapter"] == "dry_run"
         assert rows[0]["target"] == "203.0.113.5"
     finally:

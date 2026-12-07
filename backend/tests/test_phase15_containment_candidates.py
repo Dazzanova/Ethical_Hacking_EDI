@@ -6,7 +6,12 @@ benign or already-malicious decision, must never auto-contain, and must keep
 evaluation candidates out of the operational queue.
 """
 
+import base64
+import hashlib
+import hmac
 import json
+import time
+import uuid
 
 import pytest
 
@@ -320,12 +325,33 @@ def test_api_analyst_can_list_but_not_approve(test_db):
         app.dependency_overrides.clear()
 
 
+def _operator_assertion(secret: str, operator_id: str, role: str) -> str:
+    now = int(time.time())
+    encode = lambda value: base64.urlsafe_b64encode(value).rstrip(b"=").decode()
+    header = encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+    payload = encode(json.dumps({
+        "iss": "caira-web-bff", "aud": "caira-api", "sub": operator_id,
+        "operator_id": operator_id, "role": role, "name": operator_id,
+        "iat": now, "exp": now + 60, "jti": uuid.uuid4().hex,
+    }).encode())
+    body = f"{header}.{payload}"
+    signature = encode(hmac.new(secret.encode(), body.encode(), hashlib.sha256).digest())
+    return f"{body}.{signature}"
+
+
 def test_api_tier2_approves_candidate(test_db, monkeypatch):
     monkeypatch.delenv("CAIRA_ALLOW_REAL_ACTIONS", raising=False)
+    secret = "test-operator-assertion-secret-is-long-enough"
+    monkeypatch.setenv("CAIRA_OPERATOR_ASSERTION_SECRET", secret)
     alert = _alert(test_db)
+    decision = _decision(test_db, alert)
+    decision.cited_evidence = json.dumps(["EVIDENCE-AUTH-1"])
+    test_db.commit()
     candidate = maybe_create_candidate(
-        test_db, alert, _decision(test_db, alert), ["lsass_memory_dump"]
+        test_db, alert, decision, ["lsass_memory_dump"]
     )
+    candidate.initiator_id = "https://idp.example|original-initiator"
+    test_db.commit()
     from fastapi.testclient import TestClient
     from app.database import get_db
     from app.main import app
@@ -339,12 +365,28 @@ def test_api_tier2_approves_candidate(test_db, monkeypatch):
         response = client.post(
             f"/api/containment-candidates/{candidate.candidate_id}/approve",
             json={},
-            headers={"X-Actor": "tier2@example.com", "X-Role": "tier2"},
+            headers={"X-Operator-Assertion": _operator_assertion(
+                secret, "https://idp.example|independent-tier2", "tier2"
+            )},
         )
         assert response.status_code == 200
         body = response.json()
         assert body["candidate"]["status"] == "APPROVED"
         assert body["action"]["status"] == "SIMULATED"
+        audit = test_db.query(AuditTrailRow).filter_by(
+            alert_id=alert.alert_id, event_type="CONTAINMENT_CANDIDATE_APPROVED"
+        ).one()
+        content = json.loads(audit.event_content)
+        assert content["initiator_id"] == "https://idp.example|original-initiator"
+        assert content["approved_by"] == "https://idp.example|independent-tier2"
+        assert content["approver_role"] == "tier2"
+        assert content["target"] == alert.target_asset
+        assert content["evidence_ids"] == ["EVIDENCE-AUTH-1"]
+        assert content["confidence"] == candidate.confidence
+        assert content["blast_radius"] == "Medium"
+        execution = test_db.query(ActionExecution).filter_by(execution_id=candidate.execution_id).one()
+        assert execution.executed_by == content["approved_by"]
+        assert execution.approved_by_role == execution.executed_by_role == "tier2"
     finally:
         app.dependency_overrides.clear()
 

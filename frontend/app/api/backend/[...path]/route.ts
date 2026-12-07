@@ -1,16 +1,18 @@
-import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import {
+  isSameOrigin,
+  safeEqual,
+  CSRF_COOKIE,
+  SESSION_COOKIE,
+  SessionRegistryError,
+  signBackendAssertion,
+  verifySession,
+} from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
-const SAFE_FORWARD_HEADERS = ["accept", "content-type", "if-none-match"] as const;
-
-function sessionMatches(candidate: string | undefined, expected: string): boolean {
-  if (!candidate) return false;
-  const candidateBytes = Buffer.from(candidate);
-  const expectedBytes = Buffer.from(expected);
-  return candidateBytes.length === expectedBytes.length && timingSafeEqual(candidateBytes, expectedBytes);
-}
+const SAFE_FORWARD_HEADERS = ["accept", "content-type", "if-none-match", "idempotency-key"] as const;
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 async function proxyRequest(
   request: NextRequest,
@@ -20,13 +22,25 @@ async function proxyRequest(
   if (!path.length || path.some((segment) => segment === "." || segment === "..")) {
     return NextResponse.json({ detail: "Invalid API path" }, { status: 400 });
   }
-  const uiToken = process.env.CAIRA_UI_ACCESS_TOKEN;
-  if (process.env.NODE_ENV === "production" && !uiToken) {
-    return NextResponse.json({ detail: "CAIRA_UI_ACCESS_TOKEN must be configured" }, { status: 503 });
+
+  const token = request.cookies.get(SESSION_COOKIE)?.value;
+  if (!token) return NextResponse.json({ detail: "Sign in to access the incident API" }, { status: 401 });
+  let session;
+  try {
+    session = await verifySession(token, request.cookies.get(CSRF_COOKIE)?.value || "");
+  } catch (error) {
+    const status = error instanceof SessionRegistryError && error.status !== 401 ? 503 : 401;
+    return NextResponse.json({ detail: status === 503 ? "Session validation is unavailable" : "Session expired; sign in again" }, { status });
   }
-  if (uiToken && !sessionMatches(request.cookies.get("caira_session")?.value, uiToken)) {
-    return NextResponse.json({ detail: "Sign in to access the incident API" }, { status: 401 });
+
+  const method = request.method.toUpperCase();
+  if (!SAFE_METHODS.has(method)) {
+    if (!isSameOrigin(request)) return NextResponse.json({ detail: "Invalid request origin" }, { status: 403 });
+    if (!safeEqual(request.headers.get("x-csrf-token") || undefined, session.csrf)) {
+      return NextResponse.json({ detail: "CSRF validation failed" }, { status: 403 });
+    }
   }
+
   const backend = (process.env.CAIRA_BACKEND_URL || "http://localhost:8000").replace(/\/$/, "");
   const target = new URL(`${backend}/api/${path.map(encodeURIComponent).join("/")}`);
   target.search = request.nextUrl.search;
@@ -36,14 +50,13 @@ async function proxyRequest(
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
+  // Caller-supplied identity, role, cookies, and API keys are never forwarded.
+  try {
+    headers.set("X-Operator-Assertion", signBackendAssertion(session, token));
+  } catch {
+    return NextResponse.json({ detail: "Trusted operator assertion is not configured" }, { status: 503 });
+  }
 
-  // These values are supplied only by the server. In production, the backend
-  // derives the role from this credential and ignores the role header.
-  const apiKey = process.env.CAIRA_FRONTEND_API_KEY || process.env.CAIRA_API_KEY;
-  if (apiKey) headers.set("X-API-Key", apiKey);
-  headers.set("X-Role", process.env.CAIRA_FRONTEND_ROLE || "analyst");
-
-  const method = request.method.toUpperCase();
   const body = method === "GET" || method === "HEAD" ? undefined : await request.arrayBuffer();
   let upstream: Response;
   try {
@@ -64,6 +77,7 @@ async function proxyRequest(
     const value = upstream.headers.get(name);
     if (value) responseHeaders.set(name, value);
   }
+  responseHeaders.set("Cache-Control", "no-store");
   return new NextResponse(await upstream.arrayBuffer(), {
     status: upstream.status,
     headers: responseHeaders,

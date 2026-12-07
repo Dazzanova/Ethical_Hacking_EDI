@@ -3,13 +3,16 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { AlertTriangle, CheckCircle2, Lock, Play, ShieldCheck } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Lock, Play, ShieldCheck, XCircle } from "lucide-react";
 import {
   escalateIncident,
   fetchAlertDetail,
   fetchAllDecisions,
   fetchEvidence,
   fetchIncidentAudit,
+  fetchInvestigationJob,
+  fetchLatestInvestigation,
+  cancelInvestigation,
   runInvestigation,
   simulateContainment,
 } from "@/lib/api";
@@ -41,12 +44,13 @@ export default function IncidentInvestigationPage() {
   const [auditEvents, setAuditEvents] = useState<any[]>([]);
   const [investigationData, setInvestigationData] = useState<any>(null);
   const [persistedDecision, setPersistedDecision] = useState<any>(null);
-  const [activeStepIndex, setActiveStepIndex] = useState(-1);
+  const [currentJob, setCurrentJob] = useState<any>(null);
   const [isRunning, setIsRunning] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalDetails, setModalDetails] = useState<any>(null);
   const [error, setError] = useState("");
   const [loadState, setLoadState] = useState<"loading" | "ready" | "missing">("loading");
+  const partialEvidence = currentJob?.partial_evidence || [];
 
   const loadAlertAndEvidence = async () => {
     if (!alertId) return;
@@ -97,34 +101,75 @@ export default function IncidentInvestigationPage() {
     };
   }, [alertId]);
 
-  const handleStartInvestigation = async () => {
-    setIsRunning(true);
-    setError("");
-    setActiveStepIndex(0);
-    for (let i = 1; i <= PIPELINE_STEPS.length; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      setActiveStepIndex(i - 1);
-    }
-    try {
-      const res = await runInvestigation(alertId);
-      setInvestigationData(res);
-      await loadAlertAndEvidence();
+  useEffect(() => {
+    if (!alertId) return;
+    let cancelled = false;
+    fetchLatestInvestigation(alertId).then((job) => {
+      if (cancelled) return;
+      setCurrentJob(job);
+      setIsRunning(job.status === "QUEUED" || job.status === "RUNNING");
+      if (job.status === "SUCCEEDED") setInvestigationData(job.result);
+      if (job.status === "FAILED") setError(job.error || "Investigation failed");
+    }).catch(() => {
+      // No job exists yet; the investigation action remains available.
+    });
+    return () => { cancelled = true; };
+  }, [alertId]);
 
-      const updatedAlert = await fetchAlertDetail(alertId);
-      if (res.decision?.action?.includes("SIMULATED")) {
-        setModalDetails({
-          target_host: updatedAlert.target_asset,
-          blocked_ip: updatedAlert.source_ip,
-          containment_type: res.decision.action,
-          safety_banner: "SIMULATION MODE — NO REAL INFRASTRUCTURE MODIFIED",
-        });
-        setModalOpen(true);
+  useEffect(() => {
+    const jobId = currentJob?.job_id;
+    if (!jobId || !["QUEUED", "RUNNING"].includes(currentJob.status)) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const job = await fetchInvestigationJob(jobId);
+        if (cancelled) return;
+        setCurrentJob(job);
+        setIsRunning(job.status === "QUEUED" || job.status === "RUNNING");
+        if (job.status === "SUCCEEDED") {
+          setInvestigationData(job.result);
+          setError("");
+          const [ev, audit, decisions] = await Promise.all([
+            fetchEvidence(alertId), fetchIncidentAudit(alertId), fetchAllDecisions(),
+          ]);
+          if (!cancelled) {
+            setEvidenceList(ev || []);
+            setAuditEvents(audit || []);
+            setPersistedDecision((decisions || []).find((row: any) => row.alert_id === alertId) || null);
+          }
+        } else if (job.status === "FAILED") {
+          setError(job.error || "Investigation failed after retry attempts");
+        }
+      } catch (err) {
+        if (!cancelled) setError(`Unable to refresh investigation: ${err instanceof Error ? err.message : "unknown error"}`);
       }
+    };
+    const timer = window.setInterval(poll, 1200);
+    poll();
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [currentJob?.job_id, currentJob?.status, alertId]);
+
+  const handleStartInvestigation = async () => {
+    setError("");
+    setInvestigationData(null);
+    setIsRunning(true);
+    try {
+      const job = await runInvestigation(alertId);
+      setCurrentJob(job);
     } catch (err) {
-      setError(`Investigation failed: ${err instanceof Error ? err.message : "unknown error"}`);
-      console.error("Investigation failed:", err);
-    } finally {
       setIsRunning(false);
+      setError(`Could not queue investigation: ${err instanceof Error ? err.message : "unknown error"}`);
+    }
+  };
+
+  const handleCancelInvestigation = async () => {
+    if (!currentJob?.job_id) return;
+    try {
+      const job = await cancelInvestigation(currentJob.job_id);
+      setCurrentJob(job);
+      setIsRunning(job.status === "QUEUED" || job.status === "RUNNING");
+    } catch (err) {
+      setError(`Cancellation failed: ${err instanceof Error ? err.message : "unknown error"}`);
     }
   };
 
@@ -192,7 +237,16 @@ export default function IncidentInvestigationPage() {
         });
 
   const hasPersistedEvidence = evidenceList.length > 0 || auditEvents.length > 0;
-  const pipelineDone = Boolean(investigationData) || hasPersistedEvidence;
+  const jobStatus = currentJob?.status || "NOT_STARTED";
+  const pipelineDone = jobStatus === "SUCCEEDED" || (!currentJob && hasPersistedEvidence);
+  const stageIndex = ({
+    QUEUED: 0, STARTING: 0, SCREENING: 0, NORMALIZED: 1,
+    INVESTIGATION: 2, AGENT_REASONING: 2, TOOLS: 3, EVIDENCE: 4,
+    TRUST: 5, AGGREGATION: 6, CONFIDENCE: 7, PERSISTING: 8,
+    FINALIZED: 9,
+  } as Record<string, number>)[currentJob?.current_stage] ?? -1;
+  const activeStageIndex = stageIndex >= 0 ? stageIndex : jobStatus === "QUEUED" ? 0 : -1;
+  const displayEvidence = evidenceList.length ? evidenceList : partialEvidence;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 1240 }}>
@@ -204,10 +258,15 @@ export default function IncidentInvestigationPage() {
         subtitle={alert.type}
         actions={
           <>
-            <button className="btn btn-primary" onClick={handleStartInvestigation} disabled={isRunning}>
-              <Play style={{ width: 11, height: 11 }} />
-              {isRunning ? "Running agent…" : "Start investigation"}
-            </button>
+            {isRunning ? (
+              <button className="btn" onClick={handleCancelInvestigation} disabled={currentJob?.cancel_requested}>
+                <XCircle style={{ width: 11, height: 11 }} /> {currentJob?.cancel_requested ? "Cancellation requested" : "Cancel job"}
+              </button>
+            ) : (
+              <button className="btn btn-primary" onClick={handleStartInvestigation}>
+                <Play style={{ width: 11, height: 11 }} /> Start investigation
+              </button>
+            )}
             <button className="btn btn-danger" onClick={handleManualContainment}>
               <Lock style={{ width: 11, height: 11 }} /> Sim contain
             </button>
@@ -241,11 +300,22 @@ export default function IncidentInvestigationPage() {
         </div>
       </Panel>
 
-      <Panel title="Investigation pipeline" meta={isRunning ? "running" : pipelineDone ? "complete" : "not started"}>
+      <Panel title="Investigation pipeline" meta={`${jobStatus}${currentJob ? ` · ${currentJob.progress || 0}%` : ""}`}>
+        {currentJob && (
+          <div style={{ marginBottom: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: "var(--muted)", marginBottom: 4 }}>
+              <span className="mono">Job {currentJob.job_id}</span>
+              <span>Attempt {currentJob.attempt}/{currentJob.max_attempts}</span>
+            </div>
+            <div style={{ height: 5, background: "var(--surface-2)", borderRadius: 3, overflow: "hidden" }}>
+              <div style={{ width: `${Math.max(0, Math.min(100, currentJob.progress || 0))}%`, height: "100%", background: jobStatus === "FAILED" ? "var(--danger)" : "var(--signal)", transition: "width 300ms ease" }} />
+            </div>
+          </div>
+        )}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(10, minmax(0, 1fr))", gap: 4 }}>
           {PIPELINE_STEPS.map((step, index) => {
-            const isDone = pipelineDone || (isRunning && activeStepIndex > index);
-            const isActive = isRunning && activeStepIndex === index;
+            const isDone = pipelineDone || (isRunning && activeStageIndex > index);
+            const isActive = isRunning && activeStageIndex === index;
             return (
               <div
                 key={step}
@@ -266,6 +336,14 @@ export default function IncidentInvestigationPage() {
             );
           })}
         </div>
+        {Object.keys(currentJob?.tool_states || {}).length > 0 && (
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 9 }}>
+            {Object.entries(currentJob.tool_states).map(([tool, state]: [string, any]) => (
+              <span key={tool} className="badge">{tool}: {state.status}{state.error ? ` — ${state.error}` : ""}</span>
+            ))}
+          </div>
+        )}
+        {currentJob?.error && <div style={{ marginTop: 8, color: "var(--danger)", fontSize: 10.5 }}>{currentJob.error}</div>}
       </Panel>
 
       {auditEvents.length > 0 && (
@@ -301,8 +379,8 @@ export default function IncidentInvestigationPage() {
         </Panel>
       )}
 
-      <Panel title="Investigative tools and evidence" meta={`${evidenceList.length} items`} flush>
-        {evidenceList.length === 0 ? (
+      <Panel title="Investigative tools and evidence" meta={`${displayEvidence.length} items${evidenceList.length ? " persisted" : partialEvidence.length ? " partial" : ""}`} flush>
+        {displayEvidence.length === 0 ? (
           <Empty title="No tools executed yet">
             Start an investigation to execute the agent tools against the database.
           </Empty>
@@ -318,13 +396,13 @@ export default function IncidentInvestigationPage() {
               </tr>
             </thead>
             <tbody>
-              {evidenceList.map((item: any, index: number) => (
+              {displayEvidence.map((item: any, index: number) => (
                 <tr key={item.id || item.evidence_id || index}>
-                  <td style={{ fontSize: 11, fontWeight: 600 }}>{item.tool_name}</td>
-                  <td style={{ fontSize: 10.5, color: "var(--muted)" }}>{item.evidence_type}</td>
-                  <td><TrustBadge tier={item.trust_tier} weight={item.trust_weight} /></td>
-                  <td className="mono" style={{ fontSize: 11 }}>{(item.evidence_score ?? 0).toFixed(2)}</td>
-                  <td style={{ fontSize: 10.5, color: "var(--ink-2)", maxWidth: 460 }}>{item.content}</td>
+                  <td style={{ fontSize: 11, fontWeight: 600 }}>{item.tool_name || item.source_tool}</td>
+                  <td style={{ fontSize: 10.5, color: "var(--muted)" }}>{item.evidence_type || "PARTIAL"}</td>
+                  <td><TrustBadge tier={item.trust_tier} weight={item.trust_weight ?? ({ VERIFIED: 1, CORROBORATED: 0.6, UNTRUSTED: 0.2 } as Record<string, number>)[String(item.trust_tier).toUpperCase()] ?? 0.6} /></td>
+                  <td className="mono" style={{ fontSize: 11 }}>{(item.evidence_score ?? item.raw_strength ?? 0).toFixed(2)}</td>
+                  <td style={{ fontSize: 10.5, color: "var(--ink-2)", maxWidth: 460 }}>{typeof item.content === "string" ? item.content : JSON.stringify(item.content || {})}</td>
                 </tr>
               ))}
             </tbody>

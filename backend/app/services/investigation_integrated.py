@@ -33,7 +33,11 @@ def run_investigation_pipeline_integrated(
     db: Session,
     alert_id_str: str,
     scoring_method: str = "WEIGHTED_TRUST",
-    use_test_seam: bool = False
+    use_test_seam: bool = False,
+    progress_callback=None,
+    investigation_job_id: str = None,
+    worker_id: str = None,
+    lease_token: str = None,
 ) -> dict:
     """
     Production investigation pipeline with transaction atomicity and ToolCall persistence.
@@ -76,10 +80,34 @@ def run_investigation_pipeline_integrated(
     if use_test_seam:
         from app.services.investigation_test_seam import run_deterministic_investigation
         return run_deterministic_investigation(db, alert_id_str, scoring_method)
-    
-    # Start atomic transaction
-    with InvestigationTransaction(db, alert_id_str) as tx:
-        screen = screen_alert(alert_record)
+
+    # Release the read transaction before operational job progress is committed
+    # through a separate session. Keep synchronous evaluation callers' unit of
+    # work intact; they do not write separate progress updates.
+    if progress_callback:
+        db.expunge(alert_record)
+        db.rollback()
+    screen = screen_alert(alert_record)
+    if progress_callback:
+        progress_callback({"event": "stage", "stage": "SCREENING", "progress": 5})
+        progress_callback({"event": "stage", "stage": "INVESTIGATION", "progress": 10})
+
+    # Agent/provider work runs before opening the artifact transaction so that
+    # durable job progress can be committed independently, including on SQLite.
+    if progress_callback:
+        raw_decision, evidence_log = run_agent_investigation(
+            db, alert_id_str, progress_callback=progress_callback
+        )
+    else:
+        raw_decision, evidence_log = run_agent_investigation(db, alert_id_str)
+    if progress_callback:
+        progress_callback({"event": "stage", "stage": "PERSISTING", "progress": 80})
+
+    # Start the atomic artifact transaction only after investigation completes.
+    with InvestigationTransaction(
+        db, alert_id_str, investigation_job_id,
+        worker_id=worker_id, lease_token=lease_token,
+    ) as tx:
         tx.record_event(
             event_type="ALERT_INGESTED",
             reasoning_step="Alert accepted by the investigation pipeline.",
@@ -97,11 +125,7 @@ def run_investigation_pipeline_integrated(
             event_content={"user": alert_record.user, "status": "INVESTIGATING"},
         )
 
-        # Step 1: Run the actual agent investigation
-        # This returns evidence_log and raw decision without persisting ToolCalls
-        raw_decision, evidence_log = run_agent_investigation(db, alert_id_str)
-        
-        # Step 2: For each evidence item in evidence_log, record a ToolCall
+        # Step 1: Persist ToolCall records for the completed agent execution.
         # The evidence_log contains EvidenceItem objects from tool executions
         tool_call_records = []
         for evidence_item in evidence_log:
@@ -275,6 +299,8 @@ def run_investigation_pipeline_integrated(
         
         # Explicit commit (all-or-nothing)
         tx.commit()
+        if progress_callback:
+            progress_callback({"event": "stage", "stage": "FINALIZED", "progress": 95})
 
         # A severe technique that lands in the uncertain band becomes a human
         # containment candidate. This is advisory: nothing is contained until a

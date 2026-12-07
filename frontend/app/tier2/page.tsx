@@ -10,7 +10,8 @@ import {
   recalibratePolicy,
   resolveTier2Alert,
 } from "@/lib/api";
-import { Badge, Empty, PageHeader, Panel, formatTime } from "@/components/ui";
+import { Badge, Empty, PageHeader, Panel } from "@/components/ui";
+import { useOperator } from "@/components/SessionGate";
 
 interface QueueItem {
   alert_id: string;
@@ -49,8 +50,9 @@ interface PolicyVersion {
 }
 
 export default function Tier2Page() {
+  const operator = useOperator();
+  const canReview = operator?.role === "tier2" || operator?.role === "admin";
   const [queue, setQueue] = useState<QueueItem[]>([]);
-  const [analyst, setAnalyst] = useState("tier2@caira.local");
   const [selected, setSelected] = useState<QueueItem | null>(null);
   const [verdict, setVerdict] = useState("MALICIOUS");
   const [rationale, setRationale] = useState("");
@@ -80,6 +82,7 @@ export default function Tier2Page() {
   };
 
   useEffect(() => {
+    if (!canReview) return;
     let cancelled = false;
     (async () => {
       try {
@@ -94,9 +97,10 @@ export default function Tier2Page() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [canReview]);
 
   useEffect(() => {
+    if (!canReview) return;
     let cancelled = false;
     (async () => {
       try {
@@ -109,11 +113,11 @@ export default function Tier2Page() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [canReview]);
 
   const handleClaim = async (item: QueueItem) => {
     try {
-      await claimTier2Alert(item.alert_id, analyst);
+      await claimTier2Alert(item.alert_id);
       setMessage(`Claimed ${item.alert_id}.`);
       await load();
     } catch (err) {
@@ -128,7 +132,7 @@ export default function Tier2Page() {
       return;
     }
     try {
-      await resolveTier2Alert(selected.alert_id, { analyst, verdict, rationale });
+      await resolveTier2Alert(selected.alert_id, { verdict, rationale });
       setMessage(`Resolved ${selected.alert_id} as ${verdict}.`);
       setSelected(null);
       setRationale("");
@@ -163,6 +167,16 @@ export default function Tier2Page() {
     }
   };
 
+  if (!canReview) {
+    return (
+      <div className="panel" style={{ margin: 20, padding: 20 }}>
+        <div className="eyebrow">Restricted workflow</div>
+        <h1 style={{ fontSize: 20 }}>Tier-2 access required</h1>
+        <p style={{ color: "var(--muted)", fontSize: 12 }}>Your authenticated role does not have access to analyst verdicts or confidence-policy changes.</p>
+      </div>
+    );
+  }
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16, maxWidth: 1240 }}>
       <PageHeader
@@ -182,10 +196,8 @@ export default function Tier2Page() {
         }
       />
 
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <label className="eyebrow" htmlFor="analyst">Analyst</label>
-        <input id="analyst" className="field" value={analyst} onChange={(event) => setAnalyst(event.target.value)} style={{ width: 230 }} />
-        <span style={{ fontSize: 10.5, color: "var(--muted)" }}>Actor identity is sent with claim, resolve, and activation requests.</span>
+      <div style={{ fontSize: 10.5, color: "var(--muted)" }}>
+        Authenticated operator: <span className="mono">{operator?.name}</span> · {operator?.role}
       </div>
 
       {message && (

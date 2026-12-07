@@ -132,7 +132,9 @@ def test_preview_does_not_persist_a_version(test_db):
     assert test_db.query(ConfidencePolicyVersion).count() == 0
 
 
-def test_policy_version_endpoints(test_db):
+def test_policy_version_endpoints(test_db, monkeypatch):
+    monkeypatch.setenv("CAIRA_ROLE_KEYS", "admin=phase8-admin,analyst=phase8-analyst")
+    monkeypatch.delenv("CAIRA_API_KEY", raising=False)
     def override_get_db():
         return test_db
 
@@ -151,26 +153,26 @@ def test_policy_version_endpoints(test_db):
             version="POLICY-API-1",
         )
 
-        listed = client.get("/api/evaluation/policy/versions")
+        listed = client.get("/api/evaluation/policy/versions", headers={"X-API-Key": "phase8-admin"})
         assert listed.status_code == 200
         assert listed.json()["active"]["version"] == "POLICY-API-1"
 
         denied = client.post(
             "/api/evaluation/policy/versions/POLICY-API-1/activate",
-            headers={"X-Role": "analyst"},
+            headers={"X-API-Key": "phase8-analyst", "X-Role": "admin"},
         )
         assert denied.status_code == 403
 
         activated = client.post(
             "/api/evaluation/policy/versions/POLICY-API-1/activate",
-            headers={"X-Role": "admin", "X-Actor": "root@example.com"},
+            headers={"X-API-Key": "phase8-admin", "X-Role": "analyst", "X-Actor": "forged-alias"},
         )
         assert activated.status_code == 200
         assert activated.json()["applied"] is True
 
         reloaded = client.post(
             "/api/evaluation/policy/reload",
-            headers={"X-Role": "admin"},
+            headers={"X-API-Key": "phase8-admin"},
         )
         assert reloaded.status_code == 200
         assert reloaded.json()["loaded"] is True

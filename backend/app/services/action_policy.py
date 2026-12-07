@@ -37,7 +37,7 @@ class ActionSpec:
 ACTION_CATALOG: Dict[str, ActionSpec] = {
     "MONITOR": ActionSpec("MONITOR", 0.0, False, False, True, "Low"),
     "ESCALATE": ActionSpec("ESCALATE", 0.40, False, False, True, "Low"),
-    "BLOCK_IP": ActionSpec("BLOCK_IP", 0.75, False, False, True, "Medium"),
+    "BLOCK_IP": ActionSpec("BLOCK_IP", 0.75, False, True, True, "Medium"),
     "ISOLATE_HOST": ActionSpec("ISOLATE_HOST", 0.75, False, True, True, "Medium"),
     "DISABLE_USER": ActionSpec("DISABLE_USER", 0.85, True, True, True, "High"),
 }
@@ -56,6 +56,7 @@ def evaluate_action(
     confidence: float,
     asset_criticality: float = 0.5,
     approved_by: Optional[str] = None,
+    initiated_by: Optional[str] = None,
 ) -> Dict:
     action = str(action).upper()
     spec = ACTION_CATALOG.get(action)
@@ -76,6 +77,9 @@ def evaluate_action(
     elif approval_required and not approved_by:
         authorized = False
         reason = f"{action} requires analyst approval at this asset criticality."
+    elif approval_required and initiated_by and approved_by == initiated_by:
+        authorized = False
+        reason = f"{action} approval must come from an operator other than the initiator."
 
     return {
         "action": action,
@@ -84,6 +88,7 @@ def evaluate_action(
         "required_confidence": spec.required_confidence,
         "approval_required": approval_required,
         "approved_by": approved_by,
+        "initiated_by": initiated_by,
         "reversible": spec.reversible,
         "blast_radius": _blast_radius(spec, asset_criticality),
     }
@@ -93,6 +98,7 @@ def evaluate_candidate_isolation(
     confidence: float,
     asset_criticality: float = 0.5,
     approved_by: Optional[str] = None,
+    initiated_by: Optional[str] = None,
 ) -> Dict:
     """Evaluate human-approved isolation for a containment candidate.
 
@@ -111,6 +117,9 @@ def evaluate_candidate_isolation(
             f"Confidence {confidence:.2f} is below the candidate floor "
             f"{required:.2f}."
         )
+    elif initiated_by and approved_by == initiated_by:
+        authorized = False
+        reason = "A containment candidate must be approved by an operator other than its initiator."
     else:
         authorized = True
         reason = (
@@ -126,6 +135,7 @@ def evaluate_candidate_isolation(
         "required_confidence": required,
         "approval_required": True,
         "approved_by": approved_by,
+        "initiated_by": initiated_by,
         "reversible": ACTION_CATALOG["ISOLATE_HOST"].reversible,
         "blast_radius": _blast_radius(
             ACTION_CATALOG["ISOLATE_HOST"], asset_criticality
@@ -156,6 +166,9 @@ def _record(
     adapter: Optional[str] = None,
     adapter_reference: Optional[str] = None,
     error: Optional[str] = None,
+    approved_by_role: Optional[str] = None,
+    executed_by: Optional[str] = None,
+    executed_by_role: Optional[str] = None,
 ) -> ActionExecution:
     execution = ActionExecution(
         execution_id=f"ACT-{uuid4().hex[:10].upper()}",
@@ -171,6 +184,9 @@ def _record(
         adapter_reference=adapter_reference,
         error=error,
         approved_by=approved_by,
+        approved_by_role=approved_by_role,
+        executed_by=executed_by,
+        executed_by_role=executed_by_role,
     )
     db.add(execution)
     db.commit()
@@ -193,6 +209,9 @@ def _result(execution: ActionExecution, duplicate: bool = False) -> Dict:
         "adapter_reference": execution.adapter_reference,
         "error": execution.error,
         "approved_by": execution.approved_by,
+        "approved_by_role": execution.approved_by_role,
+        "executed_by": execution.executed_by,
+        "executed_by_role": execution.executed_by_role,
         "duplicate": duplicate,
     }
 
@@ -214,6 +233,10 @@ def _simulate_with_evaluation(
     evaluation: Dict,
     idempotency_key: str,
     approved_by: Optional[str],
+    *,
+    approved_by_role: Optional[str] = None,
+    executed_by: Optional[str] = None,
+    executed_by_role: Optional[str] = None,
 ) -> Dict:
     existing = _existing(db, idempotency_key)
     if existing:
@@ -225,6 +248,9 @@ def _simulate_with_evaluation(
         evaluation, idempotency_key, approved_by,
         target=_target_for(db, alert_id, evaluation["action"]),
         adapter="simulation",
+        approved_by_role=approved_by_role,
+        executed_by=executed_by,
+        executed_by_role=executed_by_role,
     )
 
     if evaluation["authorized"] and evaluation["action"] == "ISOLATE_HOST":
@@ -246,11 +272,17 @@ def simulate_decision_action(
     idempotency_key: str,
     asset_criticality: float = 0.5,
     approved_by: Optional[str] = None,
+    initiated_by: Optional[str] = None,
+    approved_by_role: Optional[str] = None,
+    executed_by: Optional[str] = None,
+    executed_by_role: Optional[str] = None,
 ) -> Dict:
     """Simulate an action using the decision's real confidence for the gate."""
-    evaluation = evaluate_action(action, confidence, asset_criticality, approved_by)
+    evaluation = evaluate_action(action, confidence, asset_criticality, approved_by, initiated_by)
     return _simulate_with_evaluation(
-        db, alert_id, evaluation, idempotency_key, approved_by
+        db, alert_id, evaluation, idempotency_key, approved_by,
+        approved_by_role=approved_by_role, executed_by=executed_by,
+        executed_by_role=executed_by_role,
     )
 
 
@@ -261,13 +293,19 @@ def simulate_candidate_isolation(
     idempotency_key: str,
     asset_criticality: float = 0.5,
     approved_by: Optional[str] = None,
+    initiated_by: Optional[str] = None,
+    approved_by_role: Optional[str] = None,
+    executed_by: Optional[str] = None,
+    executed_by_role: Optional[str] = None,
 ) -> Dict:
     """Simulate the approval of a containment candidate."""
     evaluation = evaluate_candidate_isolation(
-        confidence, asset_criticality, approved_by
+        confidence, asset_criticality, approved_by, initiated_by
     )
     return _simulate_with_evaluation(
-        db, alert_id, evaluation, idempotency_key, approved_by
+        db, alert_id, evaluation, idempotency_key, approved_by,
+        approved_by_role=approved_by_role, executed_by=executed_by,
+        executed_by_role=executed_by_role,
     )
 
 
@@ -286,6 +324,10 @@ def _execute_with_evaluation(
     evaluation: Dict,
     idempotency_key: str,
     approved_by: Optional[str],
+    *,
+    approved_by_role: Optional[str] = None,
+    executed_by: Optional[str] = None,
+    executed_by_role: Optional[str] = None,
 ) -> Dict:
     existing = _existing(db, idempotency_key)
     if existing:
@@ -297,6 +339,9 @@ def _execute_with_evaluation(
             db, alert_id, evaluation["action"], "EXECUTE", "DENIED",
             evaluation, idempotency_key, approved_by,
             target=target,
+            approved_by_role=approved_by_role,
+            executed_by=executed_by,
+            executed_by_role=executed_by_role,
         )
         result = _result(execution)
         result.update(evaluation)
@@ -309,6 +354,9 @@ def _execute_with_evaluation(
         db, alert_id, evaluation["action"], "EXECUTE", "PENDING",
         evaluation, idempotency_key, approved_by,
         target=target, adapter=adapter_name,
+        approved_by_role=approved_by_role,
+        executed_by=executed_by,
+        executed_by_role=executed_by_role,
     )
 
     try:
@@ -359,11 +407,17 @@ def execute_action(
     idempotency_key: str,
     asset_criticality: float = 0.5,
     approved_by: Optional[str] = None,
+    initiated_by: Optional[str] = None,
+    approved_by_role: Optional[str] = None,
+    executed_by: Optional[str] = None,
+    executed_by_role: Optional[str] = None,
 ) -> Dict:
     _require_real_actions_enabled()
-    evaluation = evaluate_action(action, confidence, asset_criticality, approved_by)
+    evaluation = evaluate_action(action, confidence, asset_criticality, approved_by, initiated_by)
     return _execute_with_evaluation(
-        db, alert_id, confidence, evaluation, idempotency_key, approved_by
+        db, alert_id, confidence, evaluation, idempotency_key, approved_by,
+        approved_by_role=approved_by_role, executed_by=executed_by,
+        executed_by_role=executed_by_role,
     )
 
 
@@ -374,12 +428,18 @@ def execute_candidate_isolation(
     idempotency_key: str,
     asset_criticality: float = 0.5,
     approved_by: Optional[str] = None,
+    initiated_by: Optional[str] = None,
+    approved_by_role: Optional[str] = None,
+    executed_by: Optional[str] = None,
+    executed_by_role: Optional[str] = None,
 ) -> Dict:
     """Execute the human approval of a containment candidate."""
     _require_real_actions_enabled()
     evaluation = evaluate_candidate_isolation(
-        confidence, asset_criticality, approved_by
+        confidence, asset_criticality, approved_by, initiated_by
     )
     return _execute_with_evaluation(
-        db, alert_id, confidence, evaluation, idempotency_key, approved_by
+        db, alert_id, confidence, evaluation, idempotency_key, approved_by,
+        approved_by_role=approved_by_role, executed_by=executed_by,
+        executed_by_role=executed_by_role,
     )

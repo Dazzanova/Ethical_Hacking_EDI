@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 import json
-from sqlalchemy import Column, Integer, String, Float, DateTime, Text, Boolean, ForeignKey
+from sqlalchemy import Column, Integer, String, Float, DateTime, Text, Boolean, ForeignKey, Index
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -36,6 +36,7 @@ class ToolCall(Base):
     execution_time_ms = Column(Float, default=0.0)
     is_evaluation = Column(Boolean, default=False, index=True)  # True if from evaluation harness
     evaluation_run_id = Column(String, nullable=True, index=True)  # Run ID for this evaluation
+    investigation_job_id = Column(String, nullable=True, index=True)
     timestamp = Column(String, default=lambda: datetime.now(timezone.utc).isoformat())
 
 
@@ -57,6 +58,7 @@ class Evidence(Base):
     step_order = Column(Integer, default=0)  # order in the investigation
     is_evaluation = Column(Boolean, default=False, index=True)  # True if from evaluation harness
     evaluation_run_id = Column(String, nullable=True, index=True)  # Run ID for this evaluation
+    investigation_job_id = Column(String, nullable=True, index=True)
     timestamp = Column(String, default=lambda: datetime.now(timezone.utc).isoformat())
 
 
@@ -75,7 +77,108 @@ class DecisionRecord(Base):
     step_order = Column(Integer, default=0)
     is_evaluation = Column(Boolean, default=False, index=True)  # True if from evaluation harness
     evaluation_run_id = Column(String, nullable=True, index=True)  # Run ID for this evaluation
+    investigation_job_id = Column(String, nullable=True, unique=True, index=True)
     timestamp = Column(String, default=lambda: datetime.now(timezone.utc).isoformat())
+
+
+class InvestigationJob(Base):
+    """Durable lifecycle and observable progress for one operational investigation."""
+
+    __tablename__ = "investigation_jobs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    job_id = Column(String, unique=True, index=True, nullable=False)
+    alert_id = Column(String, index=True, nullable=False)
+    status = Column(String, index=True, nullable=False, default="QUEUED")
+    scoring_method = Column(String, nullable=False, default="WEIGHTED_TRUST")
+    requested_by = Column(String, nullable=False, default="anonymous")
+    requested_by_name = Column(String, nullable=True)
+    requested_by_role = Column(String, nullable=True)
+    requested_by_type = Column(String, nullable=True)
+    attempt = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=3)
+    progress = Column(Float, nullable=False, default=0.0)
+    current_stage = Column(String, nullable=False, default="QUEUED")
+    tool_states = Column(Text, nullable=False, default="{}")
+    partial_evidence = Column(Text, nullable=False, default="[]")
+    result = Column(Text, nullable=True)
+    error = Column(Text, nullable=True)
+    cancel_requested = Column(Boolean, nullable=False, default=False)
+    lease_owner = Column(String, nullable=True)
+    lease_token = Column(String, nullable=True)
+    lease_expires_at = Column(DateTime, nullable=True, index=True)
+    next_retry_at = Column(DateTime, nullable=True, index=True)
+    timeout_seconds = Column(Integer, nullable=False, default=300)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    started_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
+    finished_at = Column(DateTime, nullable=True)
+
+
+class OperatorIdentity(Base):
+    """Current CAIRA authorization state for a trusted OIDC identity."""
+
+    __tablename__ = "operator_identities"
+
+    id = Column(Integer, primary_key=True, index=True)
+    operator_id = Column(String, unique=True, index=True, nullable=False)
+    issuer = Column(String, nullable=False)
+    subject = Column(String, nullable=False)
+    role = Column(String, nullable=False)
+    active = Column(Boolean, nullable=False, default=True)
+    updated_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_by = Column(String, nullable=True)
+
+
+class OperatorSession(Base):
+    """Server-side session state; only a SHA-256 digest of the cookie ID is stored."""
+
+    __tablename__ = "operator_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    session_id_hash = Column(String(64), unique=True, index=True, nullable=False)
+    operator_id = Column(String, ForeignKey("operator_identities.operator_id"), index=True, nullable=False)
+    issuer = Column(String, nullable=False)
+    role = Column(String, nullable=False)
+    name = Column(String, nullable=False)
+    csrf_hash = Column(String(64), nullable=False)
+    created_at = Column(DateTime, nullable=False)
+    last_activity_at = Column(DateTime, nullable=False)
+    absolute_expires_at = Column(DateTime, nullable=False, index=True)
+    idle_expires_at = Column(DateTime, nullable=False, index=True)
+    revoked_at = Column(DateTime, nullable=True, index=True)
+    revoked_by = Column(String, nullable=True)
+    revoke_reason = Column(String, nullable=True)
+
+
+class ConsumedOperatorAssertion(Base):
+    """Replay cache for one-time BFF assertions."""
+
+    __tablename__ = "consumed_operator_assertions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    jti_hash = Column(String(64), unique=True, index=True, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+
+
+class InvestigationJobRequestKey(Base):
+    """Permanent mapping from an HTTP idempotency key to its durable job."""
+
+    __tablename__ = "investigation_job_request_keys"
+
+    id = Column(Integer, primary_key=True, index=True)
+    idempotency_key = Column(String, unique=True, index=True, nullable=False)
+    job_id = Column(String, ForeignKey("investigation_jobs.job_id", ondelete="CASCADE"), index=True, nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
+Index(
+    "uq_investigation_jobs_active_alert",
+    InvestigationJob.alert_id,
+    unique=True,
+    sqlite_where=InvestigationJob.status.in_(("QUEUED", "RUNNING")),
+    postgresql_where=InvestigationJob.status.in_(("QUEUED", "RUNNING")),
+)
 
 
 class AuditTrailRow(Base):
@@ -97,6 +200,7 @@ class AuditTrailRow(Base):
     step_order = Column(Integer, default=0)  # causal ordering for completeness check
     is_evaluation = Column(Boolean, default=False, index=True)  # True if from evaluation harness
     evaluation_run_id = Column(String, nullable=True, index=True)  # Run ID for this evaluation
+    investigation_job_id = Column(String, nullable=True, index=True)
     timestamp = Column(String, default=lambda: datetime.now(timezone.utc).isoformat())
 
 
@@ -174,6 +278,9 @@ class ActionExecution(Base):
     adapter_reference = Column(String, nullable=True)
     error = Column(Text, nullable=True)
     approved_by = Column(String, nullable=True)
+    approved_by_role = Column(String, nullable=True)
+    executed_by = Column(String, nullable=True)
+    executed_by_role = Column(String, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
@@ -202,6 +309,9 @@ class ContainmentCandidate(Base):
     requested_at = Column(String, default=lambda: datetime.now(timezone.utc).isoformat())
     resolved_at = Column(String, nullable=True)
     resolved_by = Column(String, nullable=True)
+    initiator_id = Column(String, nullable=True, index=True)
+    initiator_role = Column(String, nullable=True)
+    initiator_type = Column(String, nullable=True)
     resolution_note = Column(Text, nullable=True)
     execution_id = Column(String, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))

@@ -1,0 +1,59 @@
+# Standalone integration smoke stack.
+#
+#   docker compose -f docker-compose.smoke.yml up --build \
+#       --abort-on-container-exit --exit-code-from smoke smoke
+#
+# It is deliberately separate from docker-compose.yml: the smoke runner claims
+# and executes the queued job itself, so a concurrently polling worker can never
+# race for the same job. Only the deterministic reasoning seam is substituted.
+services:
+  smoke-db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: caira_smoke
+      POSTGRES_PASSWORD: caira_smoke
+      POSTGRES_DB: caira_smoke
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U caira_smoke -d caira_smoke"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    environment:
+      - DATABASE_URL=postgresql+psycopg://caira_smoke:caira_smoke@smoke-db:5432/caira_smoke
+      - CAIRA_ENV=development
+      - CAIRA_AUTO_CREATE_SCHEMA=false
+      - CAIRA_ALLOWED_ORIGINS=http://localhost:3000
+      - CAIRA_SEED_DEMO_DATA=false
+      - CAIRA_THREAT_INTEL_PROVIDER=local
+    depends_on:
+      smoke-db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/ready', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 15s
+
+  smoke:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["python", "scripts/integration_smoke.py"]
+    environment:
+      - DATABASE_URL=postgresql+psycopg://caira_smoke:caira_smoke@smoke-db:5432/caira_smoke
+      - CAIRA_ENV=development
+      - CAIRA_AUTO_CREATE_SCHEMA=false
+      - CAIRA_SMOKE_BASE_URL=http://backend:8000
+      - CAIRA_SMOKE_ROLE=tier2
+    depends_on:
+      backend:
+        condition: service_healthy

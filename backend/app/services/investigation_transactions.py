@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.models.domain import (
-    AlertRecord, ToolCall, Evidence, DecisionRecord, AuditTrailRow
+    AlertRecord, ToolCall, Evidence, DecisionRecord, AuditTrailRow, InvestigationJob
 )
 from app.services.evaluation_context import EvaluationContext
 from app.services.audit_appender import append_audit_record
@@ -41,10 +41,20 @@ class InvestigationTransaction:
             # COMMIT on successful exit
     """
     
-    def __init__(self, db: Session, alert_id: str):
+    def __init__(
+        self,
+        db: Session,
+        alert_id: str,
+        investigation_job_id: str = None,
+        worker_id: str = None,
+        lease_token: str = None,
+    ):
         """Initialize transaction context for a single investigation."""
         self.db = db
         self.alert_id = alert_id
+        self.investigation_job_id = investigation_job_id
+        self.worker_id = worker_id
+        self.lease_token = lease_token
         self.tool_calls: List[ToolCall] = []
         self.evidence_records: List[Evidence] = []
         self.decision_record: DecisionRecord = None
@@ -52,9 +62,34 @@ class InvestigationTransaction:
         self.committed = False
         self._event_step = 0
         self.events: List[AuditTrailRow] = []
+        self.operator_identity = None
+        if investigation_job_id:
+            job = self.db.query(InvestigationJob).filter(
+                InvestigationJob.job_id == investigation_job_id
+            ).first()
+            if job and job.requested_by:
+                self.operator_identity = {
+                    "operator_id": job.requested_by,
+                    "operator_name": job.requested_by_name,
+                    "role": job.requested_by_role,
+                    "identity_type": job.requested_by_type,
+                }
         
     def __enter__(self):
         """Enter transaction context."""
+        # Fail before touching the alert if this worker was superseded. The
+        # authoritative fence is repeated at commit, inside the artifact
+        # transaction, so a reclaim during persistence still rolls everything back.
+        if self.investigation_job_id and (self.worker_id or self.lease_token):
+            from app.services.investigation_jobs import assert_lease
+
+            assert_lease(
+                self.db,
+                self.investigation_job_id,
+                self.worker_id or "",
+                self.lease_token,
+            )
+
         # Verify alert exists
         alert = self.db.query(AlertRecord).filter(
             AlertRecord.alert_id == self.alert_id
@@ -78,14 +113,10 @@ class InvestigationTransaction:
         if not self.committed:
             # Normal exit without explicit commit - do it now
             try:
-                self.db.commit()
-                self.committed = True
-            except SQLAlchemyError as e:
-                self.db.rollback()
+                self.commit()
+            except RuntimeError:
                 self.committed = False
-                raise RuntimeError(
-                    f"Investigation transaction failed to commit for alert {self.alert_id}: {str(e)}"
-                ) from e
+                raise
         
         return True
     
@@ -119,7 +150,8 @@ class InvestigationTransaction:
             execution_time_ms=execution_time_ms,
             is_evaluation=EvaluationContext.is_in_evaluation(),
             evaluation_run_id=EvaluationContext.get_current_run_id(),
-            timestamp=datetime.now(timezone.utc).isoformat()
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            investigation_job_id=self.investigation_job_id,
         )
         self.db.add(tool_call)
         self.db.flush()  # Ensure it's in DB but transaction still open
@@ -201,7 +233,8 @@ class InvestigationTransaction:
                 step_order=idx + 1,
                 is_evaluation=EvaluationContext.is_in_evaluation(),
                 evaluation_run_id=EvaluationContext.get_current_run_id(),
-                timestamp=datetime.now(timezone.utc).isoformat()
+                timestamp=datetime.now(timezone.utc).isoformat(),
+                investigation_job_id=self.investigation_job_id,
             )
             
             self.db.add(evidence)
@@ -251,7 +284,8 @@ class InvestigationTransaction:
             step_order=len(self.evidence_records) + 1,
             is_evaluation=EvaluationContext.is_in_evaluation(),
             evaluation_run_id=EvaluationContext.get_current_run_id(),
-            timestamp=datetime.now(timezone.utc).isoformat()
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            investigation_job_id=self.investigation_job_id,
         )
         
         self.db.add(decision)
@@ -276,7 +310,11 @@ class InvestigationTransaction:
         self._event_step += 1
         content = dict(event_content or {})
         content.setdefault("actor", actor)
+        if self.investigation_job_id:
+            content.setdefault("investigation_job_id", self.investigation_job_id)
         content["step_order"] = self._event_step
+        if self.operator_identity:
+            content["initiator"] = self.operator_identity
 
         audit = append_audit_record(
             db=self.db,
@@ -287,6 +325,7 @@ class InvestigationTransaction:
             evidence_ids=[e.evidence_id for e in self.evidence_records],
             event_content=json.dumps(content, sort_keys=True),
             step_order=self._event_step,
+            investigation_job_id=self.investigation_job_id,
         )
         self.events.append(audit)
         return audit
@@ -312,18 +351,63 @@ class InvestigationTransaction:
         self.audit_record = audit
         return audit
     
+    def _result_payload(self) -> Dict[str, Any]:
+        decision = self.decision_record
+        audit = self.audit_record or (self.events[-1] if self.events else None)
+        return {
+            "confidence": decision.confidence if decision else 0.0,
+            "decision": {
+                "id": decision.id if decision else None,
+                "confidence": decision.confidence if decision else 0.0,
+                "classification": decision.classification if decision else None,
+                "action": decision.action if decision else None,
+                "decision_reason": decision.decision_reason if decision else "",
+            },
+            "evidence_count": len(self.evidence_records),
+            "audit_id": audit.audit_id if audit else None,
+            "tool_count": len(self.tool_calls),
+        }
+
     def commit(self) -> None:
-        """Explicitly commit the transaction."""
-        self.db.commit()
-        self.committed = True
-        
-        # Update alert status to INVESTIGATED
+        """Commit artifacts, alert status and the terminal job transition atomically.
+
+        The job transition uses a conditional UPDATE on the lease token, in the
+        same transaction as the artifacts. A worker that was superseded cannot
+        commit partial or duplicate evidence, tool calls, decisions or audits.
+        """
+        if self.committed:
+            return
+
         alert = self.db.query(AlertRecord).filter(
             AlertRecord.alert_id == self.alert_id
         ).first()
         if alert:
             alert.status = "INVESTIGATED"
+
+        if (
+            self.investigation_job_id
+            and self.decision_record
+            and (self.worker_id or self.lease_token)
+        ):
+            from app.services.investigation_jobs import finalize_job_in_transaction
+
+            finalize_job_in_transaction(
+                self.db,
+                self.investigation_job_id,
+                self.worker_id or "",
+                self.lease_token,
+                self._result_payload(),
+            )
+
+        try:
             self.db.commit()
+            self.committed = True
+        except SQLAlchemyError as e:
+            self.db.rollback()
+            self.committed = False
+            raise RuntimeError(
+                f"Investigation transaction failed to commit for alert {self.alert_id}: {str(e)}"
+            ) from e
     
     def get_provenance_chain(self) -> Dict[str, Any]:
         """Return a dict representing the complete provenance chain."""

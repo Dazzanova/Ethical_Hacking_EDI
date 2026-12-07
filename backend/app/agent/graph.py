@@ -10,7 +10,8 @@ from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
 from app.schemas.schemas import Alert, EvidenceItem, Decision
-from app.services.tools import log_lookup, threat_intel_lookup, asset_criticality_lookup
+from app.services.tools import log_lookup, asset_criticality_lookup
+from app.services.integrations.threat_intel_service import lookup_threat_intel
 from app.services.confidence_policy import get_policy
 from app.services.guardrails import render_alert_section, validate_decision
 from app.core.config import get_settings
@@ -72,6 +73,7 @@ def build_llm():
             model=settings.agent.anthropic.model,
             anthropic_api_key=key,
             temperature=0.0,
+            timeout=float(os.getenv("CAIRA_LLM_TIMEOUT_SECONDS", "120")),
         )
 
     elif provider == "openai_compat":
@@ -88,6 +90,7 @@ def build_llm():
             api_key=key,
             base_url=settings.agent.openai_compat.base_url,
             temperature=0.0,
+            timeout=float(os.getenv("CAIRA_LLM_TIMEOUT_SECONDS", "120")),
         )
 
     else:
@@ -115,12 +118,16 @@ def log_lookup_tool(user: str) -> Dict[str, Any]:
 
 @tool
 def threat_intel_tool(ip: str) -> Dict[str, Any]:
-    """Real threat intel lookup — queries the SQLite DB via threat_intel_lookup()."""
+    """Threat-intel lookup.
+
+    Uses the configured provider (local SQLite by default, or an external
+    provider such as AbuseIPDB). An unavailable external provider returns an
+    explicit error payload rather than fabricated evidence.
+    """
     from app.database import SessionLocal
     db = SessionLocal()
     try:
-        result = threat_intel_lookup(db, ip)
-        return result.model_dump()
+        return lookup_threat_intel(db, ip).to_tool_result()
     finally:
         db.close()
 
@@ -181,6 +188,9 @@ def call_agent(state: AgentState) -> dict:
     The LLM reads the current state + system prompt, decides which tool to call next,
     or calls submit_decision when investigation is complete.
     """
+    progress_callback = state.get("progress_callback")
+    if progress_callback:
+        progress_callback({"event": "stage", "stage": "AGENT_REASONING", "progress": 15})
     # Lazy build: only construct LLM on first real use (not at import time).
     global llm
     if llm is None:
@@ -229,6 +239,9 @@ def call_agent(state: AgentState) -> dict:
 
 def execute_tool(state: AgentState) -> dict:
     """Execute every requested tool and return matching protocol tool messages."""
+    progress_callback = state.get("progress_callback")
+    if progress_callback:
+        progress_callback({"event": "stage", "stage": "TOOLS", "progress": 25})
     messages = list(state.get("messages", []))
     if not messages:
         return {}
@@ -300,6 +313,8 @@ def execute_tool(state: AgentState) -> dict:
             tool_messages.append(ToolMessage(content=json.dumps(payload), tool_call_id=call_id))
             continue
 
+        if progress_callback:
+            progress_callback({"event": "tool_started", "tool": name, "call_id": call_id})
         result = None
         for attempt in range(2):
             try:
@@ -309,7 +324,34 @@ def execute_tool(state: AgentState) -> dict:
                 if attempt == 1:
                     result = {"error": f"{type(exc).__name__}: {exc}"}
 
+        if (
+            isinstance(result, dict)
+            and result.get("tool_completed")
+            and "error" in result
+        ):
+            # A configured external provider was unavailable. The tool did run,
+            # so it counts toward the required-tool gate, but no evidence is
+            # appended and confidence/containment cannot be affected.
+            if progress_callback:
+                progress_callback(
+                    {
+                        "event": "tool_failed",
+                        "tool": name,
+                        "error": str(result.get("error", "integration unavailable")),
+                        "integration_status": result.get("status"),
+                        "provider": result.get("provider"),
+                    }
+                )
+            if name not in unique_tools:
+                unique_tools.append(name)
+            tool_messages.append(
+                ToolMessage(content=json.dumps(result, default=str), tool_call_id=call_id)
+            )
+            continue
+
         if not isinstance(result, dict) or "error" in result:
+            if progress_callback:
+                progress_callback({"event": "tool_failed", "tool": name, "error": str(result.get("error", "Tool returned an invalid result")) if isinstance(result, dict) else "Tool returned an invalid result"})
             tool_messages.append(ToolMessage(content=json.dumps(result, default=str), tool_call_id=call_id))
             continue
 
@@ -327,6 +369,8 @@ def execute_tool(state: AgentState) -> dict:
         )
         evidence_item.evidence_id = f"EV-{uuid4().hex[:6].upper()}"
         evidence_log.append(evidence_item)
+        if progress_callback:
+            progress_callback({"event": "tool_succeeded", "tool": name, "evidence": evidence_item.model_dump()})
         if name not in unique_tools:
             unique_tools.append(name)
         tool_messages.append(
@@ -450,7 +494,7 @@ def force_decision(alert_id: str, evidence_log: List[EvidenceItem], force_recalc
 
 # ── Real investigation entrypoint ──────────────────────────────────────────────
 
-def run_agent_investigation(db, alert_id_str: str):
+def run_agent_investigation(db, alert_id_str: str, progress_callback=None):
     """
     Executes the LangGraph investigation agent for a given alert ID.
     Calculates weighted confidence based on evidence and overrides LLM self-reports.
@@ -483,7 +527,11 @@ def run_agent_investigation(db, alert_id_str: str):
         "messages": [],
         "final_decision": None,
         "step": "investigate",
+        "progress_callback": progress_callback,
     }
+
+    if progress_callback:
+        progress_callback({"event": "stage", "stage": "AGENT_REASONING", "progress": 10})
 
     # Bound LLM/tool loops while allowing all three lookups and a decision retry.
     result = compiled_graph.invoke(initial_state, config={"recursion_limit": 40})

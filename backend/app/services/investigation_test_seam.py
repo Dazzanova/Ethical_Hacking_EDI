@@ -17,12 +17,21 @@ from app.services.investigation_transactions import InvestigationTransaction
 from app.services.investigation import compute_confidence
 from app.schemas.schemas import EvidenceItem
 from app.services.evaluation_context import EvaluationContext
+from app.services.decision import resolve_action_for_classification
+from app.services.decision_policy import (
+    apply_severity_floor,
+    classify_confidence,
+    techniques_from_payload,
+)
 
 
 def run_deterministic_investigation(
     db: Session,
     alert_id: str,
-    scoring_method: str = "WEIGHTED_TRUST"
+    scoring_method: str = "WEIGHTED_TRUST",
+    investigation_job_id: str = None,
+    worker_id: str = None,
+    lease_token: str = None,
 ) -> dict:
     """
     Deterministic test investigation that mimics the integrated pipeline
@@ -65,7 +74,10 @@ def run_deterministic_investigation(
     ]
     
     # Start atomic transaction
-    with InvestigationTransaction(db, alert_id) as tx:
+    with InvestigationTransaction(
+        db, alert_id, investigation_job_id,
+        worker_id=worker_id, lease_token=lease_token,
+    ) as tx:
         # Record ToolCalls with deterministic execution times
         tool_execution_times = {
             "log_lookup": 15.5,
@@ -112,17 +124,27 @@ def run_deterministic_investigation(
         
         evidence_records = tx.record_evidence(evidence_items_data)
         
-        # Compute confidence
+        # Compute confidence and derive the decision from the same policy the
+        # production pipeline uses. The seam substitutes the LLM, never the
+        # deterministic decision policy.
         computed_confidence = compute_confidence(simulated_evidence)
-        
+        raw_classification = classify_confidence(computed_confidence)
+        classification = apply_severity_floor(
+            raw_classification, techniques_from_payload(alert_record.raw_payload)
+        )
+        action = resolve_action_for_classification(classification).upper()
+
         # Record Decision
         decision = tx.record_decision(
             confidence=computed_confidence,
             llm_reported_confidence=computed_confidence,  # Same for deterministic test
-            classification="MALICIOUS",  # Fixed for deterministic test
-            action="ISOLATE",  # Fixed for deterministic test
+            classification=classification,
+            action=action,
             scoring_method=scoring_method,
-            decision_reason=f"Test investigation for {alert_id}: computed confidence {computed_confidence:.2f}.",
+            decision_reason=(
+                f"Test investigation for {alert_id}: computed confidence "
+                f"{computed_confidence:.2f} classified {classification}."
+            ),
             cited_evidence=[f"EV-{ev['tool_name'][:3].upper()}-{alert_id[-4:]}" for ev in evidence_items_data]
         )
         

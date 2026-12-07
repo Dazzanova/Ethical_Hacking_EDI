@@ -20,31 +20,15 @@ def test_db():
 
 
 @pytest.fixture
-def test_client_with_deterministic_investigation(test_db, monkeypatch):
-    """
-    FastAPI TestClient where investigation calls use test seam for determinism.
-    
-    This patches the investigation pipeline at module import time to ensure
-    the TestClient sees the deterministic behavior without needing environment
-    variables or production code changes.
-    """
+def test_client_with_deterministic_investigation(test_db):
+    """TestClient bound to the disposable database; tests drive workers explicitly."""
     def override_get_db():
         return test_db
     
     app.dependency_overrides[get_db] = override_get_db
     
-    # Patch run_investigation_pipeline_integrated to use test seam
-    from app.services.investigation_integrated import run_investigation_pipeline_integrated as original_pipeline
-    from app.services.investigation_test_seam import run_deterministic_investigation
-    
-    def deterministic_pipeline(db, alert_id, scoring_method="WEIGHTED_TRUST", use_test_seam=False):
-        # Always use deterministic path for testing
-        return run_deterministic_investigation(db, alert_id, scoring_method)
-    
-    # Patch at the router module level so TestClient sees it
-    import app.api.router as router_module
-    monkeypatch.setattr(router_module, "run_investigation_pipeline_integrated", deterministic_pipeline)
-    
+    # The API only enqueues jobs. Tests drive the worker explicitly with the
+    # deterministic pipeline so request latency and worker execution stay apart.
     client = TestClient(app)
     yield client
     app.dependency_overrides.clear()

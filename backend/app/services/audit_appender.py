@@ -86,7 +86,8 @@ def append_audit_record(
     reasoning_step: str = "",
     evidence_ids: list = None,
     decision_id: int = None,
-    step_order: int = 0
+    step_order: int = 0,
+    investigation_job_id: str = None,
 ) -> AuditTrailRow:
     """
     Atomically appends a new audit record to the chain with serialized writes.
@@ -178,7 +179,8 @@ def append_audit_record(
             step_order=step_order,
             timestamp=timestamp,
             is_evaluation=EvaluationContext.is_in_evaluation(),
-            evaluation_run_id=EvaluationContext.get_current_run_id()
+            evaluation_run_id=EvaluationContext.get_current_run_id(),
+            investigation_job_id=investigation_job_id,
         )
         
         # Step 4: Add and flush (transaction still open, lock still held)

@@ -65,10 +65,12 @@ def test_parse_role_keys_ignores_malformed_and_unknown_roles():
     assert parsed == {"a1": "admin", "b2": "tier2", "c3": "analyst"}
 
 
-def test_bound_role_ignores_x_role_header():
-    actor = get_actor(_actor_request("tier2"), x_actor=None, x_role="admin")
+def test_bound_service_actor_ignores_caller_identity_headers():
+    actor = get_actor(_actor_request("tier2"))
     assert actor.role == "tier2"
-    assert actor.name == "tier2@api-key"
+    assert actor.name == "tier2@service-key"
+    assert actor.operator_id == "service:tier2"
+    assert actor.identity_type == "service"
 
 
 def test_admin_key_executes_even_with_analyst_header(test_db, monkeypatch):
@@ -147,18 +149,19 @@ def test_role_keys_take_precedence_over_shared_api_key(test_db, monkeypatch):
         app.dependency_overrides.clear()
 
 
-def test_without_role_keys_legacy_header_still_works(test_db, monkeypatch):
+def test_without_credentials_forged_role_header_cannot_escalate(test_db, monkeypatch):
     monkeypatch.delenv("CAIRA_ROLE_KEYS", raising=False)
     monkeypatch.delenv("CAIRA_API_KEY", raising=False)
+    monkeypatch.setenv("CAIRA_ALLOW_REAL_ACTIONS", "true")
     _alert(test_db, "ALT-RBAC-LEGACY")
     client = _client(test_db)
     try:
         response = client.post(
-            "/api/incidents/ALT-RBAC-LEGACY/actions/simulate",
+            "/api/incidents/ALT-RBAC-LEGACY/actions/execute",
             json={"action": "BLOCK_IP", "idempotency_key": "rbac-legacy-1"},
-            headers={"X-Role": "admin"},
+            headers={"X-Actor": "forged-admin", "X-Role": "admin"},
         )
-        assert response.status_code == 200
+        assert response.status_code == 403
     finally:
         app.dependency_overrides.clear()
 
@@ -168,7 +171,7 @@ def test_production_fails_closed_when_roles_are_not_bound(monkeypatch):
     monkeypatch.setenv("CAIRA_API_KEY", ADMIN_KEY)
     monkeypatch.delenv("CAIRA_ROLE_KEYS", raising=False)
     checks = production_checks()
-    assert any("CAIRA_ROLE_KEYS" in error for error in checks["errors"])
+    assert any("CAIRA_ROLE_KEYS" in error or "CAIRA_OPERATOR_ASSERTION_SECRET" in error for error in checks["errors"])
 
 
 def test_production_accepts_bound_role_keys(monkeypatch):

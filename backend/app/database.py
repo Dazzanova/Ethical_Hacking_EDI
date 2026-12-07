@@ -25,7 +25,11 @@ def resolve_database_url() -> str:
 # Default to local SQLite database for zero-config immediate run, with PostgreSQL fallback
 DATABASE_URL = resolve_database_url()
 
-connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+connect_args = (
+    {"check_same_thread": False, "timeout": 30}
+    if DATABASE_URL.startswith("sqlite")
+    else {}
+)
 
 engine = create_engine(DATABASE_URL, connect_args=connect_args)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

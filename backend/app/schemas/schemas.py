@@ -111,11 +111,10 @@ class CandidateDecisionRequest(BaseModel):
 
 
 class FeedbackClaim(BaseModel):
-    analyst: str
+    pass
 
 
 class FeedbackResolve(BaseModel):
-    analyst: str
     verdict: Literal["MALICIOUS", "UNCERTAIN", "BENIGN"]
     rationale: str
 

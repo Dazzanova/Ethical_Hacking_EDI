@@ -8,18 +8,20 @@ labelled benign and never auto-contained.
 ## Why this exists
 
 The severity floor upgrades a `BENIGN` decision to `UNCERTAIN` when a high
-severity technique is present, but auto-containment remains intel-gated:
-`ISOLATE_HOST` normally requires `MALICIOUS` confidence of at least `0.75`.
-That leaves a real gap. A host can show credential-dumping behaviour without the
-corroborating threat-intel signal needed for automatic containment.
+severity technique is present, but the containment recommendation remains
+intel-gated: `ISOLATE_HOST` normally requires `MALICIOUS` confidence of at
+least `0.75`. That leaves a real gap. A host can show credential-dumping
+behaviour without the corroborating threat-intel signal needed for a
+`MALICIOUS`-band containment recommendation.
 
-A candidate closes that gap without weakening the automatic policy:
+A candidate closes that gap without weakening the deterministic policy:
 
 - the deterministic policy still never contains on `UNCERTAIN`;
-- a named tier-2 or admin analyst may approve isolation for a candidate;
+- an individually authenticated tier-2 or admin operator may approve isolation;
+- the initiator ID is captured from the durable investigation job and cannot approve their own candidate;
 - the approval is an explicit, audited override of the malicious threshold;
 - simulation remains the default, and real execution additionally requires an
-  admin actor and `CAIRA_ALLOW_REAL_ACTIONS=true`.
+  admin approver/executor and `CAIRA_ALLOW_REAL_ACTIONS=true`.
 
 ## Eligibility
 
@@ -69,9 +71,7 @@ an optional `idempotency_key`, which defaults to
 - `CONTAINMENT_CANDIDATE_APPROVED`
 - `CONTAINMENT_CANDIDATE_REJECTED`
 
-Approval events record the approver, role, execution id, action status, action
-mode, and the overridden threshold. Candidate creation and resolution are
-appended to the same hash-chained audit log as every other decision.
+Approval events record the stable initiator and approver IDs, authenticated role, exact target, technique evidence, confidence, blast radius, execution ID, action status/mode, and overridden threshold. Candidate creation and resolution are appended to the same hash-chained audit log as every other decision. Candidates without a known initiator (such as legacy rows) fail closed for approval.
 
 ## UI
 
@@ -86,8 +86,10 @@ action was simulated or executed.
 - The generic action API is unchanged and still rejects `ISOLATE_HOST` below
   `0.75`.
 - Evaluations never enter the operational queue.
-- Approval without a named approver is rejected.
+- Approval without an individually authenticated operator is rejected.
+- An initiator cannot approve their own candidate.
 - Rejection never creates an `ActionExecution`.
+- `BLOCK_IP` on assets with criticality `>= 0.8` requires approval; the generic action API rejects self-approval.
 
 ## Tests
 

@@ -1,6 +1,7 @@
 import logging
 import os
 import secrets
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -9,11 +10,13 @@ from fastapi.responses import JSONResponse
 
 from app.database import engine, Base, SessionLocal, resolve_database_url
 from app.api.router import api_router
+from app.api.operator_sessions import router as operator_sessions_router
 from app.services.seeder import seed_database
 from app.services.audit_immutability import protect_audit_immutability
 from app.services.health import liveness, production_checks, readiness_status
-from app.services.identity import resolve_role_for_key, role_binding_enabled
+from app.services.identity import Actor, resolve_role_for_key, role_binding_enabled, verify_operator_assertion
 from app.services.observability import configure_logging
+from app.services.operator_sessions import consume_assertion_jti
 
 logger = logging.getLogger(__name__)
 
@@ -133,21 +136,46 @@ app.add_middleware(
 
 @app.middleware("http")
 async def enforce_api_key(request: Request, call_next):
-    """Authenticate operational API traffic and bind roles to credentials.
+    """Authenticate API traffic through OIDC-BFF assertions or service keys.
 
-    Health/readiness and framework docs remain public. In production, only
-    credential-bound roles are accepted; request headers never grant privilege.
+    Health/readiness and framework docs remain public. Request-supplied actor
+    and role headers never grant privilege.
     """
     if not request.url.path.startswith("/api/"):
         return await call_next(request)
 
     provided = request.headers.get("X-API-Key", "")
     production = os.getenv("CAIRA_ENV", "development").lower() == "production"
-    if production and not role_binding_enabled():
+    assertion = request.headers.get("X-Operator-Assertion", "")
+    if assertion:
+        try:
+            actor = verify_operator_assertion(assertion)
+        except ValueError:
+            return JSONResponse(status_code=401, content={"detail": "Invalid operator assertion"})
+        if production and not actor.session_id_hash:
+            return JSONResponse(status_code=401, content={"detail": "Operator assertion has no live session binding"})
+        try:
+            if not consume_assertion_jti(
+                actor.assertion_jti or "", int(time.time()) + 90,
+                session_id_hash=actor.session_id_hash,
+                operator_id=actor.operator_id,
+                role=actor.role,
+            ):
+                return JSONResponse(status_code=401, content={"detail": "Operator assertion was already used"})
+        except Exception:
+            logger.exception("operator assertion replay protection unavailable")
+            return JSONResponse(status_code=503, content={"detail": "Operator assertion verification unavailable"})
+        request.state.actor = actor
+        return await call_next(request)
+
+    if production and not role_binding_enabled() and len(os.getenv("CAIRA_OPERATOR_ASSERTION_SECRET", "").encode()) < 32:
         return JSONResponse(
             status_code=503,
-            content={"detail": "Production API requires CAIRA_ROLE_KEYS"},
+            content={"detail": "Production API requires role keys or operator assertion configuration"},
         )
+
+    if production and not role_binding_enabled() and not os.getenv(API_KEY_ENV):
+        return JSONResponse(status_code=401, content={"detail": "Trusted operator assertion required"})
 
     if role_binding_enabled():
         role = resolve_role_for_key(provided)
@@ -156,6 +184,10 @@ async def enforce_api_key(request: Request, call_next):
                 status_code=401,
                 content={"detail": "Invalid or missing API key"},
             )
+        request.state.actor = Actor(
+            name=f"{role}@service-key", operator_id=f"service:{role}", role=role,
+            identity_type="service",
+        )
         request.state.role = role
     else:
         configured_key = os.getenv(API_KEY_ENV)
@@ -164,10 +196,22 @@ async def enforce_api_key(request: Request, call_next):
                 status_code=401,
                 content={"detail": "Invalid or missing API key"},
             )
+        # Local no-secret mode is intentionally analyst-only. A shared key is
+        # still a service identity; X-Actor/X-Role can never grant privilege.
+        role = "analyst"
+        request.state.role = role
+        is_service_key = bool(configured_key)
+        request.state.actor = Actor(
+            name="analyst@service-key" if is_service_key else "local-analyst",
+            operator_id="service:analyst" if is_service_key else "local:analyst",
+            role=role,
+            identity_type="service" if is_service_key else "local",
+        )
     return await call_next(request)
 
 
 app.include_router(api_router)
+app.include_router(operator_sessions_router)
 
 
 @app.get("/")

@@ -1,201 +1,236 @@
-# CAIRA — Confidence-aware Adaptive Incident Response Agent
+# CAIRA
 
-**CAIRA** is an AI-powered cybersecurity incident response and evaluation platform designed for Security Operations Centers (SOCs). 
-
-It enforces an **evidence-gated reasoning architecture**: instead of taking immediate automated action on raw alerts, CAIRA annotates evidence with trust levels, calculates aggregated confidence scores, makes controlled decisions against strict safety thresholds, maintains a tamper-evident SHA-256 audit trail, and benchmarks agent reliability across adversarial evaluation scenarios.
+**Confidence-aware Adaptive Incident Response Agent** is an incident investigation and response platform for security operations teams. CAIRA combines evidence collection, deterministic confidence and decision policies, analyst governance, durable investigations, and an auditable response workflow. It is designed to assist operators—not to autonomously contain systems based on an LLM's judgment.
 
 > [!IMPORTANT]
-> **Safety Guarantee**: Containment is simulation-first. The default adapter is
-> `dry_run`, and real execution stays disabled unless `CAIRA_ALLOW_REAL_ACTIONS=true`
-> **and** an admin role is supplied. Even then, every action must pass confidence,
-> approval, criticality, and blast-radius gates. See
-> [`docs/production-readiness.md`](docs/production-readiness.md).
+> **Containment is dry-run by default.** Real dispatch is disabled unless `CAIRA_ALLOW_REAL_ACTIONS=true`; it also requires the appropriate authenticated role, policy checks, and approval gates. Keep this disabled outside a deliberately configured and reviewed environment. See [production readiness](docs/production-readiness.md).
 
----
+## Capabilities
 
-## Key Features
+- **Evidence-based investigation:** gathers log, asset-criticality, and threat-intelligence evidence; tracks provenance and trust; and keeps evaluation data isolated from operational records.
+- **Deterministic decisions:** confidence thresholds and policy rules—not free-form model output—determine classifications and recommended actions. Threat intelligence contributes evidence but cannot independently authorize containment. High-severity technique signals can escalate an otherwise benign result to review; they do not promote it to malicious.
+- **Durable asynchronous jobs:** the API acknowledges investigation requests with HTTP 202 and a job ID. A separate worker records state, progress, tool outcomes, partial evidence, retries, errors, and results in the application database. Database leases, bounded retry/backoff, timeouts, cancellation, and recovery support restart-safe execution. No Redis or message broker is required.
+- **Operator identity and governance:** the Next.js backend-for-frontend (BFF) supports OIDC Authorization Code + PKCE. Individual operators receive database-backed sessions, role checks, CSRF protection, and short-lived, replay-protected backend assertions. Service credentials remain a separate authentication path.
+- **Approval and containment controls:** action policy considers confidence, target criticality, reversibility, and blast radius. High-impact approvals are attributable to individual operators and enforce separation of duties. Dry-run and signed-webhook adapters are available.
+- **Tamper-evident audit:** investigation, decision, approval, and action events are recorded in a SHA-256 hash chain with actor attribution and integrity verification.
+- **Threat intelligence integration:** local deterministic data is the default. An optional AbuseIPDB provider has bounded requests, retries, freshness handling, circuit breaking, and explicit unavailable/no-match semantics.
+- **Evaluation and analyst feedback:** includes scenario-based evaluation, ablations, drift and external-validity experiments, tier-2 feedback, and versioned policy recalibration. Evaluation runs do not enter the operational investigation queue or alter production policy automatically.
+- **SOC interface and operations:** dashboards, alert ingestion, investigation timelines, evidence and decision views, correlated incidents, audit verification, evaluation, health/readiness endpoints, and structured logs.
 
-1. **Evidence-Gated Reasoning Loop**:
-   - **Log Lookup Tool**: Searches internal SIEM telemetry.
-   - **Threat Intelligence Tool**: Queries global IP reputation & campaign feeds.
-   - **Asset Criticality Tool**: Checks CMDB business impact and asset classification.
+## Architecture
 
-2. **Evidence Trust System**:
-   - **VERIFIED** (Weight = 1.0): Verified Threat Intel feeds & signature DBs.
-   - **CORROBORATED** (Weight = 0.6): Internal SOC logs & CMDB databases.
-   - **UNTRUSTED** (Weight = 0.2): Unverified user reports or noisy telemetry.
+```text
+Operator browser
+      │ same-origin session + CSRF
+      ▼
+Next.js BFF ── OIDC provider
+      │ short-lived signed operator assertion
+      ▼
+FastAPI ─────────────── PostgreSQL (production) / SQLite (development)
+  │ submit/status APIs                 │ durable job rows, evidence,
+  │ RBAC, policy, audit                │ decisions, sessions, audit
+  ▼                                    ▲
+Investigation worker ──────────────────┘
+  │ evidence tools, LangGraph investigation, deterministic decision policy
+  └── local threat-intel provider or optional AbuseIPDB
+```
 
-3. **Deterministic Action Thresholds**:
-   - $\text{Confidence} \ge 0.75 \longrightarrow$ **MALICIOUS** $\longrightarrow$ **SIMULATED CONTAINMENT**
-   - $0.40 \le \text{Confidence} < 0.75 \longrightarrow$ **UNCERTAIN** $\longrightarrow$ **HUMAN ANALYST ESCALATION**
-   - $\text{Confidence} < 0.40 \longrightarrow$ **BENIGN** $\longrightarrow$ **NO ACTION (MONITOR ONLY)**
+The database is the durable job queue and source of truth. The API process accepts and serves requests; one or more independent workers claim jobs using database leases. Evaluation uses its isolated evaluation path rather than the operational queue. Production schema changes are managed with Alembic.
 
-4. **Cryptographic SHA-256 Audit Trail**:
-   - Every reasoning step, tool call, and decision is linked in a block-by-block SHA-256 hash chain with live integrity verification.
+### Repository layout
 
-5. **Adversarial Evaluation Harness**:
-   - Keeps the original 8-scenario demo and adds a frozen 80-scenario factorial catalog plus 5 injection variants.
-   - Runs six ablation arms on identical scenarios: full, no trust weighting, no conflict handling, no corroboration, no evidence gate, and the rule strawman.
-   - Reports confusion matrices, per-class precision/recall/F1, Wilson and bootstrap intervals, unsafe containment, missed-malicious, escalation, weighted cost, and TTFC.
-   - Separately exercises the real LLM graph with a scripted model (cooperative and injection-compromised) for tool selection, contract validity, and injection resistance.
-   - Adds a walk-forward drift harness: six time-ordered rounds with injected base-rate, intel-quality, alert-type, and combined drift; safety-first recalibration under oracle, noisy, and biased analyst feedback; drift alarms and clamped/rollback policy changes.
-   - Adds a pinned external-validity wave over four MIT-licensed OTRF Windows captures: 60-second windows, manifest-only labels, blocklist and neutral intel arms, and a per-capture breakdown. Fitted policies are never applied to external data.
+| Path | Purpose |
+|---|---|
+| `backend/app/api/` | FastAPI routes, authentication dependencies, and operator session administration |
+| `backend/app/agent/` | LangGraph investigation agent and tool orchestration |
+| `backend/app/services/` | Investigation jobs, deterministic policy, audit, identity, containment, and integrations |
+| `backend/app/worker.py` | Independent durable investigation worker entry point |
+| `backend/migrations/` | Alembic schema history |
+| `backend/tests/` | Backend, auth, job lifecycle, evaluation, and integration tests |
+| `frontend/app/` | Next.js SOC interface, OIDC routes, and server-side BFF proxy |
+| `frontend/lib/` | Session, OIDC, and API client utilities |
+| `docs/` | Authentication, production, containment, and evaluation documentation |
 
-6. **Tier-2 Feedback and Policy Recalibration**:
-   - Analysts can claim and resolve escalated investigations, label outcomes, and preview a recalibration.
-   - Applying a recalibration persists a new policy version with before/after metrics and reloads it at startup.
+## Run locally
 
-7. **Incident Correlation and Gated Containment**:
-   - Alerts sharing an entity inside a correlation window are grouped into incidents.
-   - Actions carry blast radius and reversibility, use idempotency keys, and dispatch through a `dry_run` or signed-webhook adapter.
+### Requirements
 
-8. **Guardrails and RBAC**:
-   - Prompt-injection screening and delimited untrusted content blocks.
-   - Decision-contract validation, investigation budget with graceful fallback.
-   - Role permissions (`analyst`, `tier2`, `admin`, `agent`) with actor stamping on audit events.
+- Python 3.12
+- Node.js 20.9 or later and npm
+- PostgreSQL for production-like local use; SQLite is supported for development and automated tests
+- An OIDC provider and configured LLM credentials for live authenticated investigations
 
-9. **Provenance, Audit, and Operations**:
-   - Event-sourced, hash-chained audit trail with actor and step ordering.
-   - Structured logs, telemetry, `/health` and `/ready`, retention policy, and Alembic-managed schema.
+### 1. Configure the backend
 
----
-
-## Application Structure
-
-- `/dashboard`: SOC Incident Command Center with 9 top metrics, 7 distribution charts, and recent incidents feed.
-- `/alerts`: Heterogeneous Alert Ingestion supporting JSON upload, paste, sample generator, and schema normalizer.
-- `/investigate/[id]`: Step-by-step visual pipeline investigation with tool outputs and decision modal.
-- `/evidence`: Evidence Explorer & Trust System with interactive Evidence Graph.
-- `/reasoning`: Transparent math breakdown for Weighted Score vs Unweighted Score.
-- `/decisions`: Decision Center with interactive confidence gauge & simulation safeguards.
-- `/audit`: Cryptographic SHA-256 Audit Trail with live integrity verifier.
-- `/incidents`: Correlated incidents with gated simulated/real containment and adapter status.
-- `/tier2`: Tier-2 escalation queue, feedback labels, and persisted policy versions.
-- `/evaluation`: Evaluation Harness running the 8-scenario demo and Baseline comparison.
-- `/scenarios`: Adversarial Scenario Generator.
-- `/reports`: Formatted CSV Report Exporters for Incidents, Audits, Evaluations, and Scenarios.
-
----
-
-## Quick Start (Local Setup)
-
-### Prerequisites
-- **Python 3.12**
-- **Node.js 18+** & npm
-
-### 1. Start Backend Server (FastAPI)
 ```bash
 cd backend
-python3.12 -m venv venv
-source venv/bin/activate
+python3.12 -m venv .venv
+. .venv/bin/activate
 pip install -r requirements.txt
+cp .env.example .env
+```
 
-# Apply the schema (recommended). SQLite dev also auto-creates it.
+Edit `backend/.env` for your environment. Select the provider in `backend/config.yaml` and configure its server-side API key (`OPENAI_COMPAT_API_KEY` or `ANTHROPIC_API_KEY`). For local SQLite development, set `DATABASE_URL=sqlite:///./caira.db`. Do not commit `.env` files or put credentials in `NEXT_PUBLIC_*` variables.
+
+Apply the schema, then start the API:
+
+```bash
 alembic upgrade head
-
-# Start FastAPI server
+set -a; . ./.env; set +a
 uvicorn app.main:app --reload --port 8000
 ```
-*Backend API docs available at:* `http://localhost:8000/docs`
-*Readiness check:* `curl http://localhost:8000/ready`
 
-### 2. Start Frontend App (Next.js)
+In a second terminal, from `backend/`, load the same environment and start the worker:
+
+```bash
+. .venv/bin/activate
+set -a; . ./.env; set +a
+python -m app.worker
+```
+
+The worker and API must use the same database. API documentation is at `http://localhost:8000/docs`; health and readiness are available at `/health` and `/ready`.
+
+### 2. Configure and start the frontend
+
+Configure the OIDC client and the frontend runtime variables described in [OIDC operator authentication](docs/oidc-operator-authentication.md). The provider must allow the exact redirect URI `http://localhost:3000/api/auth/callback`; use HTTPS outside local development. Keep the client secret, session signing secret, session-registry secret, and backend assertion secret server-side. The backend and BFF must share the registry/assertion secrets and matching assertion issuer/audience; use distinct secrets for separate purposes.
+
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
-*Frontend interface available at:* `http://localhost:3000`
 
-### 3. Run the Test Suites
+Open `http://localhost:3000` and sign in through the configured identity provider. Role claims must be explicitly mapped to `analyst`, `tier2`, or `admin`; unknown identities and roles are rejected. See the OIDC guide for local environment setup and provider-specific behavior.
+
+### Docker Compose
+
+Configure a root `.env` with the LLM key, OIDC client settings, and runtime secrets described in [OIDC operator authentication](docs/oidc-operator-authentication.md). Compose uses PostgreSQL and runs Alembic migrations before the backend starts; the investigation worker is a separate service.
+
 ```bash
-# Backend (uses a disposable database)
-cd backend
-DATABASE_URL=sqlite:////tmp/caira_test.db python -m pytest -q
-DATABASE_URL=sqlite:////tmp/caira_migrations.db alembic upgrade head
-DATABASE_URL=sqlite:////tmp/caira_migrations.db alembic check
+docker compose up --build
+```
 
-# Frontend
+The frontend is served at `http://localhost:3000` and the API at `http://localhost:8000`. Follow service logs with:
+
+```bash
+docker compose logs -f backend investigation-worker
+```
+
+Stop services with `docker compose down`. Add `-v` only when you intentionally want to delete the persistent PostgreSQL volume.
+
+A deterministic end-to-end smoke stack is also available. It uses disposable PostgreSQL and replaces only the LLM reasoning step with the deterministic test seam:
+
+```bash
+docker compose -f docker-compose.smoke.yml up --build \
+  --abort-on-container-exit --exit-code-from smoke smoke
+docker compose -f docker-compose.smoke.yml down -v
+```
+
+A passing smoke run prints `[smoke] PASS`.
+
+## Investigation API
+
+- `POST /api/incidents/{alert_id}/investigate` enqueues an investigation and returns **202 Accepted** with the job ID and status/result URLs. `Idempotency-Key` can be used to safely retry submission.
+- `GET /api/investigation-jobs/{job_id}` returns lifecycle status, progress, tool states, partial evidence, and the result when available.
+- `GET /api/investigation-jobs/{job_id}/result` returns the terminal result; it reports a conflict while the job is still running.
+- `POST /api/investigation-jobs/{job_id}/cancel` cancels queued work or requests cancellation of running work at a safe boundary.
+- `GET /api/incidents/{alert_id}/investigations/latest` returns the latest job for the UI to resume after a refresh.
+
+The job lifecycle includes `QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, and `CANCELLED`. Retries are bounded. An expired worker lease allows safe recovery after a process restart; artifact writes and decision reconciliation are designed to prevent duplicate final evidence, decisions, or audit events. Evaluation jobs remain isolated from these operational endpoints.
+
+## Authentication and safety
+
+- Human operators authenticate with OIDC Authorization Code + PKCE through the Next.js BFF. The browser receives an opaque HTTP-only session cookie; provider tokens and backend credentials are not exposed to browser JavaScript.
+- Backend sessions are database-backed and track expiry, role, activity, and revocation. Logout revokes the stored session; administrator role changes and deprovisioning invalidate existing sessions.
+- State-changing browser requests require CSRF and same-origin checks. FastAPI validates short-lived signed assertions, issuer, audience, expiry, session state, role, and one-time assertion IDs. Caller-supplied actor/role headers are not identity sources.
+- Service-to-service authentication remains separate from operator identity. Workers execute with service identity and preserve the investigation initiator separately from approvers and action executors.
+- High-impact approvals require an authenticated operator and separation of duties. Critical-asset policy and approval requirements are documented in [containment candidates](docs/containment-candidates.md).
+- On database unavailability, session validation and assertion acceptance fail closed. Local session revocation is not dependent on the identity provider being available.
+
+See [OIDC operator authentication](docs/oidc-operator-authentication.md) and [production readiness](docs/production-readiness.md) for secrets, role mapping, deployment controls, limitations, and operational guidance.
+
+## Threat intelligence
+
+The default provider is local and deterministic. To use AbuseIPDB, configure `CAIRA_THREAT_INTEL_PROVIDER=abuseipdb` and set `CAIRA_ABUSEIPDB_API_KEY` only in the backend/worker runtime. Provider results are evidence, not decisions. `NO_MATCH` is not interpreted as benign; unavailable, malformed, timed-out, or rate-limited responses do not increase confidence. Local fallback is opt-in and is tagged in evidence. Evaluation remains on the local provider for reproducibility.
+
+The integration applies bounded timeouts/retries, a per-process request budget, a circuit breaker, and observation-age handling. Rate-limit counters are per process, not shared across replicas. See the threat-intelligence section of this README's deployment configuration and the backend environment template for supported options.
+
+## Evaluation and testing
+
+Run backend checks from `backend/` using a disposable database URL. Tests create/drop schema objects; **never point them at a shared or production database**.
+
+```bash
+cd backend
+DATABASE_URL=sqlite:////tmp/caira-tests.db .venv/bin/python -m pytest -q
+DATABASE_URL=sqlite:////tmp/caira-migrations.db .venv/bin/alembic upgrade head
+DATABASE_URL=sqlite:////tmp/caira-migrations.db .venv/bin/alembic check
+```
+
+Run frontend checks from `frontend/`:
+
+```bash
 cd frontend
+npm ci
+npm test
 npx tsc --noEmit
 npm run lint
 npm run build
 ```
 
----
+### PostgreSQL integration tests
 
-## End-to-End Demo Flow
+The PostgreSQL suites exercise actual multi-process locking, assertion replay, worker leases, migrations, revocation, and rollback behavior. They are not equivalent to SQLite tests. Use an isolated, throwaway PostgreSQL database: the integration fixtures drop and recreate application tables.
 
-1. Open `http://localhost:3000` to view the **CAIRA Landing Page & System Architecture Map**. Browser API calls use a same-origin Next.js proxy; backend credentials stay server-side and caller-supplied role headers are not forwarded.
-2. Click **Launch SOC Dashboard** to view live metrics and distributions.
-3. Select incident **ALT-001 (Brute Force Attack)** and click **Start Investigation**.
-4. Watch the 10-stage pipeline execute, inspect the 3 tool lookups, view trust tier badges, and examine the decision modal.
-5. Navigate to **Audit Trail** and click **Verify Audit Integrity** to recompute SHA-256 hashes across all blocks.
-6. Navigate to **Evaluation Harness** and click **Run Evaluation Suite** to compare CAIRA against the Baseline Agent.
-7. Open **Incidents**, select a correlated incident, and simulate a containment action. The adapter status shows `dry_run` and real actions stay disabled unless the execution flag and admin role are both present.
-8. Open **Tier-2** to claim an escalation, submit a feedback label, preview a threshold recalibration, and apply it as a persisted policy version.
+With PostgreSQL available, configure a dedicated test database and set all three environment variables:
 
----
+```bash
+cd backend
+export CAIRA_TEST_POSTGRES_URL='postgresql+psycopg://USER:PASSWORD@HOST:5432/CAIRA_TEST_DB'
+export CAIRA_REQUIRE_POSTGRES_TESTS=1
+export DATABASE_URL="$CAIRA_TEST_POSTGRES_URL"
+
+alembic upgrade head
+alembic check
+alembic downgrade f1b2c3d4e5f6
+alembic upgrade head
+alembic check
+python -m pytest -q tests/test_postgres_operator_session_migration.py
+python -m pytest -q -rs \
+  tests/test_investigation_jobs_postgres.py \
+  tests/test_operator_sessions_postgres.py
+```
+
+`CAIRA_REQUIRE_POSTGRES_TESTS=1` makes missing or non-PostgreSQL test configuration fail closed rather than silently skipping the required suites. The GitHub Actions `postgres` job starts its own PostgreSQL 15 service, runs migrations before tests, and is isolated from the SQLite backend job.
+
+## Configuration reference
+
+Configuration is read from environment variables and `backend/config.yaml`. A complete backend template is provided at `backend/.env.example`; frontend OIDC settings are described in the [OIDC guide](docs/oidc-operator-authentication.md). Important settings include:
+
+| Setting | Purpose |
+|---|---|
+| `DATABASE_URL` | SQLAlchemy database URL; SQLite for development, PostgreSQL for production |
+| `OPENAI_COMPAT_API_KEY`, `ANTHROPIC_API_KEY` | Server-side model credentials for the configured agent provider |
+| `CAIRA_OIDC_ISSUER`, `CAIRA_OIDC_CLIENT_ID`, `CAIRA_OIDC_CLIENT_SECRET` | OIDC issuer and confidential client settings for the frontend BFF |
+| `CAIRA_OIDC_ROLE_CLAIM`, `CAIRA_OIDC_ROLE_MAP` | Explicit mapping from trusted provider claims to CAIRA roles |
+| `CAIRA_SESSION_SECRET` | Frontend signing secret for session/transaction cookies |
+| `CAIRA_SESSION_REGISTRY_SECRET` | Shared backend/BFF credential for private session-registry operations |
+| `CAIRA_OPERATOR_ASSERTION_SECRET` | Shared backend/BFF key for short-lived operator assertions; keep distinct from other secrets |
+| `CAIRA_OPERATOR_ASSERTION_ISSUER`, `CAIRA_OPERATOR_ASSERTION_AUDIENCE` | Expected issuer and audience for internal assertions |
+| `CAIRA_ROLE_KEYS` | Role-bound service credentials for non-human API clients |
+| `CAIRA_ALLOW_REAL_ACTIONS` | Explicit opt-in for real containment dispatch; default is false |
+| `CAIRA_ACTION_ADAPTER`, `CAIRA_WEBHOOK_URL`, `CAIRA_WEBHOOK_SECRET` | Containment adapter and signed webhook configuration |
+| `CAIRA_INVESTIGATION_MAX_ATTEMPTS`, `CAIRA_INVESTIGATION_TIMEOUT_SECONDS` | Worker retry and investigation time limits |
+| `CAIRA_THREAT_INTEL_PROVIDER`, `CAIRA_ABUSEIPDB_API_KEY` | Threat-intelligence provider selection and optional provider credential |
+
+Do not place secrets in source control, frontend build arguments, browser storage, or `NEXT_PUBLIC_*` variables. Generate distinct high-entropy values for session, registry, and assertion secrets. For the full variable list and defaults, see `backend/.env.example` and `docs/oidc-operator-authentication.md`.
 
 ## Documentation
 
-- [`docs/thesis/caira-thesis-chapter.md`](docs/thesis/caira-thesis-chapter.md) — full thesis chapter: evidence-gated design, frozen evaluation method, bounded results, and threats to validity.
-- [`docs/evaluation-results.md`](docs/evaluation-results.md) — original 8-scenario benchmark, calibration, and limitations.
-- [`docs/evaluation-phase1.md`](docs/evaluation-phase1.md) — frozen 80-scenario catalog, six-arm ablation, uncertainty intervals, and LLM-path evaluation.
-- [`docs/evaluation-drift.md`](docs/evaluation-drift.md) — time-ordered drift stream, safety-first recalibration, feedback-bias arms, alarms, and rollback limits.
-- [`docs/evaluation-external.md`](docs/evaluation-external.md) — external OTRF telemetry, frozen labels, domain-shift results, and limits.
-- [`docs/evaluation/protocol-v1.json`](docs/evaluation/protocol-v1.json) — pre-registered protocol and catalog hash.
-- [`docs/production-readiness.md`](docs/production-readiness.md) — deployment contract, safety invariants, threat model, and operations.
-- [`docs/containment-candidates.md`](docs/containment-candidates.md) — human-approved containment for severe uncertain endpoint signals: eligibility, API, audit, and safety.
-
-## LLM Provider Configuration
-
-CAIRA supports multiple LLM providers via `backend/config.yaml`. The active provider is set with `agent.provider`:
-
-```yaml
-agent:
-  provider: bharatcode   # "anthropic" or "bharatcode"
-  max_iterations: 15
-  anthropic:
-    model: claude-3-5-sonnet-20240620
-  openai_compat:
-    model: bharatcode:qwen36-35b-q6-256k-vision
-    base_url: https://bharatcode.ai/api/model/v1
-```
-
-### Environment Variables
-
-Copy `backend/.env.example` to `backend/.env` and set the required API key for your chosen provider:
-
-| Variable | Required When | Description |
-|---|---|---|
-| `ANTHROPIC_API_KEY` | `provider: anthropic` | Anthropic API key for Claude models |
-| `OPENAI_COMPAT_API_KEY` | `provider: openai_compat` | API key for any OpenAI-compatible provider (BharatCode, Groq, Together, OpenAI, local servers) |
-| `DATABASE_URL` | optional | Overrides `database.url` from `config.yaml` |
-| `CAIRA_API_KEY` | optional | Shared-key development mode; never expose this key to browsers |
-| `CAIRA_ROLE_KEYS` | production | Required in production; comma-separated `role=key` map that binds every API request to a role. `X-Role` is ignored |
-| `CAIRA_FRONTEND_API_KEY` | frontend runtime | Server-only credential forwarded by the Next.js API proxy; in production use a least-privilege key included in `CAIRA_ROLE_KEYS` |
-| `CAIRA_UI_ACCESS_TOKEN` | production frontend | Required shared UI sign-in token; stored in an HTTP-only, same-site cookie after login. Use a high-entropy secret and rotate it regularly. |
-| `CAIRA_FRONTEND_ROLE` | frontend runtime | Development proxy role header (defaults to `analyst`); ignored by backend when role-bound credentials are configured |
-| `CAIRA_BACKEND_URL` | frontend runtime | Backend origin for the server-side API proxy (Compose default `http://backend:8000`) |
-| `CAIRA_ALLOWED_ORIGINS` | optional | Comma-separated CORS allowlist (default `http://localhost:3000`) |
-| `CAIRA_SEED_DEMO_DATA` | optional | Seed demo data on startup (`true` by default); evaluations are never run automatically |
-| `CAIRA_ENV` | optional | `production` enables strict startup checks |
-| `CAIRA_AUTO_CREATE_SCHEMA` | optional | Disable Alembic-managed schema shortcuts; keep `false` in production |
-| `CAIRA_ALLOW_REAL_ACTIONS` | optional | Enables real containment dispatch; default `false` |
-| `CAIRA_ACTION_ADAPTER` | optional | `dry_run` (default) or `webhook` |
-| `CAIRA_WEBHOOK_URL` | webhook adapter | HTTPS endpoint receiving signed action payloads |
-| `CAIRA_WEBHOOK_SECRET` | webhook adapter | HMAC-SHA256 signing secret |
-| `CAIRA_WEBHOOK_TIMEOUT` / `CAIRA_WEBHOOK_RETRIES` | optional | Timeout seconds (default `5`) and retries on 5xx (default `2`) |
-| `CAIRA_MALICIOUS_THRESHOLD` / `CAIRA_UNCERTAIN_THRESHOLD` | optional | Policy thresholds (defaults `0.75` / `0.40`) |
-| `CAIRA_TRUST_WEIGHT_VERIFIED` / `_CORROBORATED` / `_UNTRUSTED` | optional | Trust weights (defaults `1.0` / `0.6` / `0.2`) |
-| `CAIRA_LOG_LEVEL` / `CAIRA_LOG_FORMAT` | optional | Logging controls; logs are JSON unless `CAIRA_LOG_FORMAT=text` |
-| `CAIRA_RETENTION_DAYS` | optional | Operational retention window (default `90`) |
-
-The app will **fail fast** at startup if the required API key for the configured provider is missing — no silent fallbacks. Production backend startup fails closed unless PostgreSQL, Alembic-managed schema, and `CAIRA_ROLE_KEYS` are configured; the frontend proxy is unavailable unless `CAIRA_UI_ACCESS_TOKEN` is set. For Compose, provide role keys, set `CAIRA_FRONTEND_API_KEY` to the least-privilege frontend credential (for example an analyst key), and configure a high-entropy UI token. Do not put backend credentials in `NEXT_PUBLIC_*` variables or Docker build arguments. This is a shared-token access gate, not per-user SSO; use OIDC for multi-user deployments.
-
-### Switching Providers
-
-1. Edit `backend/config.yaml` and set `agent.provider` to your desired provider.
-2. Set the corresponding environment variable.
-3. Restart the backend server.
+- [OIDC operator authentication](docs/oidc-operator-authentication.md) — trust boundary, setup, roles, sessions, assertions, logout, and approval governance.
+- [Production readiness](docs/production-readiness.md) — deployment requirements, safety invariants, and operations.
+- [Containment candidates](docs/containment-candidates.md) — candidate lifecycle, approvals, and safety controls.
+- [Evaluation results](docs/evaluation-results.md) — baseline evaluation and limitations.
+- [Evaluation Phase 1](docs/evaluation-phase1.md) — frozen scenarios and ablation methodology.
+- [Evaluation drift](docs/evaluation-drift.md) — time-ordered drift, recalibration, feedback bias, and rollback.
+- [External evaluation](docs/evaluation-external.md) — external telemetry validity and limits.
+- [Thesis chapter](docs/thesis/caira-thesis-chapter.md) — design, evaluation, and threats to validity.
